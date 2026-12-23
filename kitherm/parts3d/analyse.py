@@ -60,11 +60,11 @@ def inspect(path: Path, key: str, split: dict | None = None, heal: float = 0.0, 
             r["faces"] = sum(len(gmsh.model.getBoundary([(3, v)], oriented=False, combined=False)) for v in r["vols"])
             # colour groups of the original solid, for "split by colour"
         solids = {}
-        die_host = next((r.get("host") for r in rows if r.get("added") == "die"), None)
+        die_hosts = {r.get("host") for r in rows if r.get("added") in ("die", "substrate")}
         for r in rows:
             # (not the added die / attach, nor the solid the die is cut from: its cavity has no colour)
             if r["split_colour"] is None and len(r["vols"]) == 1 and r.get("src_solid") is not None \
-                    and str(r["src_solid"]) not in (split or {}) and r["id"] != die_host:
+                    and str(r["src_solid"]) not in (split or {}) and r["id"] not in die_hosts:
                 g = colour_groups(gmsh, r["vols"][0])
                 solids[r["src_solid"]] = [dict(hex=h, rgb=v["rgb"], faces=len(v["faces"]), area=round(v["area"], 4),
                                                name=colour_name(v["rgb"]))

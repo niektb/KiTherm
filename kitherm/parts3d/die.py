@@ -212,6 +212,51 @@ def _die_points(g, n=5):
     return pts
 
 
+def add_substrate(gmsh, rows, d: dict):
+    """Insert a shared rectangular substrate into a package body.
+
+    The substrate is placed near the host's lower face by default. It is cut
+    out of overlapping package solids and added as its own thermal solid, so
+    dies placed afterward can use its top face as their support plane.
+    """
+    occ = gmsh.model.occ
+    if not rows:
+        return rows
+    masses = {r["id"]: sum(occ.getMass(3, v) for v in r["vols"]) for r in rows}
+    host = d.get("host") if d.get("host") in masses else max(masses, key=masses.get)
+    hb = _rows_bbox(gmsh, next(r["vols"] for r in rows if r["id"] == host))
+    w = float(d.get("w") or 0.8 * (hb[3] - hb[0]))
+    l_ = float(d.get("l") or 0.8 * (hb[4] - hb[1]))
+    t = float(d.get("t") or min(0.2, 0.25 * (hb[5] - hb[2])))
+    z = float(d.get("z") if d.get("z") is not None else 0.1)
+    cx = 0.5 * (hb[0] + hb[3]) + float(d.get("dx") or 0)
+    cy = 0.5 * (hb[1] + hb[4]) + float(d.get("dy") or 0)
+    x0, y0, z0 = cx - w / 2, cy - l_ / 2, hb[2] + z
+    if min(w, l_, t) <= 0 or x0 < hb[0] - 1e-6 or x0 + w > hb[3] + 1e-6 \
+            or y0 < hb[1] - 1e-6 or y0 + l_ > hb[4] + 1e-6 or z0 < hb[2] - 1e-6 or z0 + t > hb[5] - 1e-6:
+        raise ValueError(f"the substrate ({w:.2f} × {l_:.2f} × {t:.3f} mm) does not fit inside "
+                         f"'{next(r['name'] for r in rows if r['id'] == host)}'")
+    sub = occ.addBox(x0, y0, z0, w, l_, t)
+    occ.synchronize()
+    out = []
+    for r in rows:
+        b = _rows_bbox(gmsh, r["vols"])
+        if any(b[k + 3] <= (x0, y0, z0)[k] + 1e-9 or b[k] >= (x0 + w, y0 + l_, z0 + t)[k] - 1e-9
+               for k in range(3)):
+            out.append(r)
+            continue
+        res, _ = occ.cut([(3, v) for v in r["vols"]], [(3, sub)], removeObject=True, removeTool=False)
+        occ.synchronize()
+        r["vols"] = sorted(tag for dim, tag in res if dim == 3)
+        if r["vols"]:
+            out.append(r)
+    occ.synchronize()
+    out.append(dict(id="substrate", name="substrate (added)", rgb=[190, 130, 70], vols=[sub], src_solid=None,
+                    split_colour=None, added="substrate", host=host, size=[round(w, 4), round(l_, 4), round(t, 4)],
+                    place=f"inside '{next(r['name'] for r in rows if r['id'] == host)}'"))
+    return out
+
+
 def _die_inside(gmsh, g, host_vols, d, host_name):
     """A die on a tab must lie inside the moulding. A TO-247's mounting hole
     goes through its moulding in front of the tab, where the default (the
@@ -245,9 +290,11 @@ def _die_inside(gmsh, g, host_vols, d, host_name):
                      "or its edge): make it smaller or move it with the offsets")
 
 
-def add_die(gmsh, rows, d: dict):
+def add_die(gmsh, rows, d: dict, ident: str = "die"):
     """Cut a die and its attach (boxes) out of the solids they overlap and add
-    them as rows "die" and "die_attach" (split["die"], see die_box)."""
+    them as rows ``<ident>`` and ``<ident>_attach``. Multiple calls can add
+    independent dies to one package; each call cuts its cavity from the
+    remaining host solids before adding its own silicon and attach."""
     occ = gmsh.model.occ
     if not rows:
         return rows
@@ -275,10 +322,11 @@ def add_die(gmsh, rows, d: dict):
         if r["vols"]:
             out.append(r)
     occ.synchronize()
-    out.append(dict(id="die", name="die (added)", rgb=[70, 70, 90], vols=[die], src_solid=None, split_colour=None,
+    out.append(dict(id=ident, name=f"{ident} (added)", rgb=[70, 70, 90], vols=[die], src_solid=None, split_colour=None,
                     added="die", host=host, place=g["note"], size=[round(g["w"], 4), round(g["l"], 4), round(g["t"], 4)],
-                    on=d.get("on") or "pad"))
+                    on=d.get("on") or "pad", die_id=ident))
     if att:
-        out.append(dict(id="die_attach", name="die attach (added)", rgb=[200, 200, 205], vols=[att], src_solid=None,
-                        split_colour=None, added="attach", attach_mat=d.get("attach_mat") or DIE_ATTACH_DEFAULT))
+        out.append(dict(id=f"{ident}_attach", name=f"{ident} attach (added)", rgb=[200, 200, 205], vols=[att], src_solid=None,
+                        split_colour=None, added="attach", attach_mat=d.get("attach_mat") or DIE_ATTACH_DEFAULT,
+                        die_id=ident))
     return out

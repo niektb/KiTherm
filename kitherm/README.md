@@ -38,7 +38,8 @@ has the details.
 | Gmsh | meshing | yours (Homebrew, apt, conda, the Gmsh SDK, any Python), else fetched by KiTherm (`kitherm setup`) |
 | SPARTA (AGPL-3.0) | the fast sparse solver behind the default solver | yours (any Python), else fetched by KiTherm; without it, SciPy's direct solver |
 | Elmer FEM (`ElmerSolver`), optional | the other solver (Solve › Solver › Elmer) | <https://www.elmerfem.org> (packages for Windows and Ubuntu; build from source on macOS) |
-| An Apple Silicon Mac (optional) | the voxel method (*Board › Method › Voxel grid*), solved on its GPU | Metal is part of macOS: nothing to install. Other computers use the mesh method (CUDA is planned) |
+| An Apple Silicon Mac (optional) | voxel board and airflow solves (*Board › Method › Voxel grid*) | Metal is part of macOS: nothing to install |
+| An NVIDIA GPU (optional) | voxel board and airflow solves | install the `voxel-cuda` extra from a source checkout |
 | KiCad 9+ `kicad-cli` (recommended) | exports the board's copper for the model: faster and with KiCad's exact shapes | comes with KiCad; found in the standard install folders or set under *Settings › Tool locations*. Without it the built-in copper reader is used |
 
 Steps 1 to 4 of the UI use only the Python standard library, so you can set
@@ -1959,11 +1960,11 @@ the rest).
 
 What it needs and what it does not do yet:
 
-- **An Apple Silicon Mac** (Metal). Nothing to install: KiTherm talks to
-  macOS's own Metal library directly. The solve runs only on the GPU; CUDA
-  is planned. On other computers *Run* is off and the Solve step and
-  *Board › Method* say why. The tool list in the left column shows the GPU
-  (and dims Elmer, kicad-cli and SPARTA, which a voxel project doesn't use).
+- **Apple Silicon Mac** (Metal) supports voxel board and airflow solves with
+  no extra install. **NVIDIA GPU** (CUDA) supports voxel board and airflow solves;
+  install the `voxel-cuda` extra as described in the installation guide. The
+  tool list in the left column shows the GPU KiTherm can use (and dims Elmer,
+  kicad-cli and SPARTA, which a voxel project doesn't use).
 - **Not yet:** the KiCad export of the copper (kicad-cli; copper is read by
   KiTherm's own board reader, and the results say so when kicad-cli is
   there), and with the air simulated: the coupling matrix, thermal network
@@ -2162,6 +2163,24 @@ board, KiCad's HTSSOP-28 model split by colour plus the study's die
 (2.0 × 3.6 × 0.25 mm, attach 25 µm at 1.1 W/mK) gives θJA 21.2 K/W
 against 21.0 K/W (+1.1 %) for the study's hand-built package (its pad is
 2.85 × 5.4 mm, KiCad's 3.4 × 9.5 mm; measured 25.5).
+
+A shared virtual substrate can be added before the dies. `body_model.split["substrate"]`
+stores its width, length, thickness, height above the package body's bottom,
+and x/y offsets in millimetres. It is inserted as its own solid and its top
+face becomes the support surface for dies placed above it. Set its material
+and conductivity in the Solids table; the UI starts with FR4 as a convenient
+editable default.
+
+A package with several dies can also be represented directly by multiple
+STEP solids: assign each die solid the *source* role, its own power, and a
+silicon material, and assign the surrounding package solids as conductors.
+For virtual dies inserted into the package, the model format accepts
+`body_model.split["dies"]`, a list of die placement objects with the same
+fields as the single `split["die"]` setting. Each entry can set an `id`
+(default `die1`, `die2`, ...); its generated solid and attach are named
+`<id>` and `<id>_attach`. This allows each die to have independent geometry,
+material and power in the Solids table. Existing single-die projects remain
+valid.
 
 **Through-hole parts.** Their leads go through the plated holes; where a
 lead and a hole overlap, the lead takes the space, and the rest of the hole

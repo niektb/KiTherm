@@ -534,7 +534,7 @@ function renderStep1() {
 // Board › Method: the mesh method (Gmsh + Elmer / SPARTA) or the voxel method
 // (a rectilinear grid on the GPU, kitherm/voxel); always shown since 0.4.0
 const METHODS = [["mesh", "Gmsh mesh", "Gmsh meshes the board and the parts; Elmer or SPARTA solves. Every feature, any computer."],
-  ["voxel", "Voxel grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved on the GPU: no mesh to build, seconds to a minute. Apple Silicon Macs only for now; still air and fans solve board and air together on the grid; every study and post-processing tool, and a grid check in place of the adaptive mesh."]];
+  ["voxel", "Voxel grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved on the GPU: no mesh to build, seconds to a minute. Apple Silicon Macs use Metal; NVIDIA GPUs use CUDA for board and airflow solves. CUDA requires the voxel-cuda install extra. Some studies and post-processing tools are available only for board-only solves."]];
 const isVoxel = () => !!(S.proj && S.proj.method === "voxel");
 // body.voxel hides the mesh-only controls (.meshonly) and shows .voxelonly ones; step 7 becomes "Voxel grid"
 function applyMethod() {
@@ -2547,14 +2547,14 @@ async function applyAirSlice() {
   const V = await v3(), h = V.parseAir(buf).head;
   const own = field === "speed" || $("#airOwn").checked;
   const lo = own ? (field === "speed" ? 0 : h.T_min) : g.userData.lo, hi = own ? h.T_max : g.userData.hi;
-  const sg = V.airSliceGroup(buf, { cx: g.userData.cx, cy: g.userData.cy, zScale: g.userData.zScale || 1, lo, hi, arrows: $("#airArrows").checked });
+  const sg = V.airSliceGroup(buf, { cx: g.userData.cx, cy: g.userData.cy, zScale: g.userData.zScale || 1, lo, hi, arrows: $("#airArrows").checked, palette: S.tempPalette });
   sg.userData.airSlice = true;
   g.add(sg);
   vw.render();
   sg.userData.own = own;
   if (own) {
     const vir = (t) => `rgb(${V.viridis(t).map(Math.round).join(",")})`;
-    colorBar("air", { lo, hi, n: 5, paint: field === "speed" ? vir : cmap, title: field === "speed" ? "air m/s" : "air °C",
+    colorBar("air", { lo, hi, n: 5, paint: field === "speed" ? vir : (t) => `rgb(${V.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`, title: field === "speed" ? "air m/s" : "air °C",
       tip: field === "speed" ? "air speed, its own scale" : "air temperature, its own scale" });
   }
   const un = h.undershoot || {};
@@ -2842,8 +2842,6 @@ async function load3dResult(refit = false) {
     }
     tip.style.left = x + 14 + "px"; tip.style.top = y + 14 + "px";
   } });
-  const paletteControl = $("#r3dPaletteControl");
-  if (paletteControl && paletteControl.parentElement !== $("#v3d7")) $("#v3d7").appendChild(paletteControl);
   vw._group = g;
   vw.show(g, { refit: refit || !vw._shown }); vw._shown = true;
   mainBar3d();
@@ -2891,6 +2889,8 @@ async function loadView() {
   $("#mapWrap").classList.toggle("hidden", is3d); $("#r3dWrap").classList.toggle("hidden", !is3d);
   $("#lgLegend").classList.toggle("hidden", is3d);
   $("#r3dCtl").classList.toggle("hidden", !is3d);
+  const diff = S.diffMaps && S.view !== "slice" && S.view !== "3d" && S.diffMaps[S.view];
+  $("#r3dPaletteControl").classList.toggle("hidden", S.view === "h" || !!diff);
   if (is3d) { $("#sliceCtl").classList.add("hidden"); return load3dResult(); }
   const q = { project: S.path, case: name, kind: S.view };
   if (S.view === "slice") {
@@ -2904,13 +2904,7 @@ async function loadView() {
   drawMap();
 }
 
-// colour map (inferno-like)
-const CMAP = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
-function cmap(t) {
-  t = Math.max(0, Math.min(1, t)) * (CMAP.length - 1);
-  const i = Math.min(CMAP.length - 2, Math.floor(t)), f = t - i, a = CMAP[i], b = CMAP[i + 1];
-  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
-}
+function cmap(t) { return `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`; }
 function drawMap() {
   // Analysis > Compare cases: the difference map replaces the temperatures (top / bottom)
   const diff = S.diffMaps && S.view !== "slice" && S.view !== "3d" ? S.diffMaps[S.view] : null;
@@ -3136,9 +3130,16 @@ function wire() {
   $("#r3dPalette").addEventListener("change", (e) => {
     S.tempPalette = e.target.value;
     try { localStorage.setItem("kt_results_temp_palette", S.tempPalette); } catch (err) { /* storage blocked */ }
+    if (!["3d", "h"].includes(S.view)) { drawMap(); return; }
     const g = viewers.v3d7?._group;
     if (g && g.userData.head.field !== "h") {
       g.userData.recolor(g.userData.lo, g.userData.hi, S.tempPalette);
+      g.children.filter((c) => c.userData.airSlice).forEach((c) => c.userData.recolor(g.userData.lo, g.userData.hi, S.tempPalette));
+      const airBar = document.querySelector('.v3d-cbar[data-k="air"]');
+      if (airBar && airBar.dataset.title === "air °C") {
+        const lo = +airBar.dataset.lo, hi = +airBar.dataset.hi;
+        colorBar("air", { lo, hi, n: 5, paint: (t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`, title: "air °C", tip: "air temperature, its own scale" });
+      }
       mainBar3d();
       $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map((t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`).join(",")})`;
       viewers.v3d7.render();

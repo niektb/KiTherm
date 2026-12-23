@@ -168,6 +168,7 @@
                 </div>
                 <div id="pmPads"></div>
                 <p class="hint">Solder is placed under the footprint's pads only; the model is lifted by its thickness. Solids that touch nothing (an air gap in the model) are left out when meshing and reported. Element size <i>auto</i> = the larger of the fine size and the part's size / 40.</p>
+                <div id="pmSubstrate" class="pmdie"></div>
                 <div id="pmDie" class="pmdie"></div>
               </div>
             </div>
@@ -465,7 +466,7 @@
           <p class="hint" id="studyHint"></p>
           <table class="form">
             <tr><td>Case name</td><td><input id="caseName" spellcheck="false"></td><td class="hint">results go in <code>thermal_sim/&lt;case&gt;/</code>; reuse a name to overwrite</td></tr>
-            <tr class="voxelonly"><td>Solver</td><td id="voxSolver" class="hint" style="max-width:260px;white-space:normal"></td><td class="hint">The voxel grid is solved on the GPU (Apple Metal) by conjugate gradients with a multigrid preconditioner, in single precision with double-precision correction until the residual is below 1e-9. Natural convection and radiation are iterated as with the mesh method.</td></tr>
+            <tr class="voxelonly"><td>Solver</td><td id="voxSolver" class="hint" style="max-width:260px;white-space:normal"></td><td class="hint">The voxel grid is solved on the GPU (Apple Metal or NVIDIA CUDA) by conjugate gradients with a multigrid preconditioner, in single precision with double-precision correction until the residual is below 1e-9. Board and airflow solves are supported.</td></tr>
             <tr class="meshonly"><td>Solver</td><td><select id="solverEngine"><option value="own">SPARTA (built in)</option><option value="elmer">Elmer</option></select><div id="solverInfo" class="hint" style="max-width:260px;white-space:normal"></div></td><td class="hint">SPARTA, the default, is a sparse direct solver: it solves the equations. Our own finite-element code (fem.py) builds them from the mesh (conductivities, heat sources, every boundary type, radiation) and writes the result as Elmer would; SciPy stands in when SPARTA is missing (slower). Within a few mK of Elmer on 24 cases, 4–40× faster, no Elmer needed; Elmer stays available when installed (<a href="/decks/own-solver.pdf" target="_blank" rel="noopener">validation</a>; SPARTA is AGPL-3.0)</td></tr>
             <tr id="spartaRow" class="meshonly"><td>SPARTA on</td><td><select id="spartaBackend"><option value="auto">Auto (GPU when available)</option><option value="gpu">GPU (Metal / Vulkan)</option><option value="cpu">CPU (double precision)</option></select><div id="spartaInfo" class="hint" style="max-width:260px;white-space:normal"></div></td><td class="hint">the GPU factors in single precision and refines in double precision; every GPU solve is checked (refinement status and residual) and falls back to the CPU if it falls short. The CPU path is the one validated against Elmer.</td></tr>
             <tr class="meshonly"><td>Solver tolerance</td><td><select id="linTol"><option value="auto">auto (1e-8; 1e-7 above 1 M elements)</option><option value="1e-8">1e-8</option><option value="1e-7">1e-7</option><option value="1e-9">1e-9</option><option value="1e-10">1e-10</option></select></td><td class="hint">relative residual of the linear solver; 1e-7 on a 4.3 M-element board changed temperatures by 0.3 mK and solved 14 % faster</td></tr>
@@ -523,12 +524,12 @@
               </span>
               <span id="r3dCtl" class="hidden row tight nowrap"><label>thickness × <input type="number" id="r3dZ" value="1" min="1" max="50" style="width:4em"></label>
                 <span class="btns"><button id="r3dTop">Top view</button><button id="r3dBottom">Bottom view</button><button id="r3dIso">3D view</button></span></span>
+              <label class="result-palette-control hidden" id="r3dPaletteControl">palette
+                <select id="r3dPalette"><option value="inferno">Inferno</option><option value="viridis">Viridis</option><option value="plasma">Plasma</option><option value="turbo">Turbo</option><option value="blue-white-red">Cool to Hot</option></select>
+              </label>
             </div>
             <div class="mapwrap viewer" id="mapWrap"><canvas id="map"></canvas><div id="mapTip" class="tip hidden"></div></div>
             <div class="v3dwrap hidden" id="r3dWrap"><div class="v3d res viewer" id="v3d7"></div>
-              <label class="v3d-palette-control" id="r3dPaletteControl">palette
-                <select id="r3dPalette"><option value="inferno">Inferno</option><option value="viridis">Viridis</option><option value="plasma">Plasma</option><option value="turbo">Turbo</option><option value="blue-white-red">Cool to Hot</option></select>
-              </label>
               <div id="r3dTip" class="tip hidden"></div><p class="hint" id="r3dNote"></p>
               <div class="row tight wrap hidden" id="airCtl" title="a section through the air around the board (forced air, airflow simulation)">
                 <b>Air</b>

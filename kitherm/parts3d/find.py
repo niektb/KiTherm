@@ -11,7 +11,7 @@ from .. import kicad, models3d
 from ..settings import CACHE_DIR
 
 CACHE = CACHE_DIR / "parts"
-INSPECT_VERSION = 14
+INSPECT_VERSION = 16
 
 
 # ---------------------------------------------------------------- find the model file

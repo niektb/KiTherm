@@ -884,7 +884,7 @@ export function airMeshGroup({ shell, cut }, zv = (z) => z) {
  *  arrows, in the results frame (x - cx, z * zScale, y - cy). opts: cx, cy,
  *  zScale, lo, hi (colour range), field. Marked noFit; hover through
  *  hitAirValue. */
-export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, hi = null, arrows = true, opacity = 0.9 } = {}) {
+export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, hi = null, arrows = true, opacity = 0.9, palette = "inferno" } = {}) {
   const a = parseAir(buffer);
   const { head, pos, vals, tris } = a;
   const n = head.nodes;
@@ -899,7 +899,7 @@ export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, h
   const colour = (l_, h_) => {
     const tl = head.T_in_C ?? l_;
     for (let i = 0; i < n; i++) {
-      paint(Math.min(Math.max((vals[i] - l_) / Math.max(h_ - l_, 1e-12), 0), 1), rgb, 0);
+      paint(Math.min(Math.max((vals[i] - l_) / Math.max(h_ - l_, 1e-12), 0), 1), rgb, 0, palette);
       C[4 * i] = rgb[0]; C[4 * i + 1] = rgb[1]; C[4 * i + 2] = rgb[2];
       const w = Math.min(Math.max((vals[i] - tl) / Math.max(h_ - tl, 1e-12), 0), 1);
       C[4 * i + 3] = fade ? 0.12 + 0.88 * Math.sqrt(w) : opacity;
@@ -919,7 +919,8 @@ export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, h
   const g = new THREE.Group();
   g.userData = { noFit: true, head, lo: l, hi: h };
   // recolour in place for a new colour range (the board's, when it changes)
-  g.userData.recolor = (l_, h_) => {
+  g.userData.recolor = (l_, h_, nextPalette = palette) => {
+    palette = nextPalette;
     colour(l_, h_);
     geo.attributes.color.needsUpdate = true;
     g.userData.lo = l_; g.userData.hi = h_;

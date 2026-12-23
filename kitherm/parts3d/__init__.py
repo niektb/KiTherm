@@ -48,7 +48,7 @@ from .. import kicad, models3d, project as P  # noqa: F401  (the old module's ow
 from .find import CACHE, _file_key, find_model, INSPECT_VERSION, model_entries  # noqa: F401
 from .shapes import colour_groups, colour_name, _hex, load_shapes, _patches  # noqa: F401
 from .die import (  # noqa: F401
-    add_die, DIE_ATTACH_DEFAULT, die_box, _die_boxes, _die_inside, _die_on_tab, _die_points, _rows_bbox,
+    add_die, add_substrate, DIE_ATTACH_DEFAULT, die_box, _die_boxes, _die_inside, _die_on_tab, _die_points, _rows_bbox,
     _side_faces, _up_faces,
 )
 from .touching import (  # noqa: F401
