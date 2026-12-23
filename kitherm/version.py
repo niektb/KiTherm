@@ -16,7 +16,7 @@ import json
 import subprocess
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 PKG = Path(__file__).resolve().parent
 STAMP = PKG / "build.json"

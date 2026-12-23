@@ -458,7 +458,9 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
             return [f"cannot read board: {e}"]
     refs = {f.ref for f in board.footprints}
     if not project.get("sources"):
-        errs.append("No heat sources: pick at least one component and give it a power.")
+        errs.append("No heat sources or passive parts: pick a component and give at least one source positive power.")
+    elif not any(source_power(s) > 0 for s in project.get("sources", [])):
+        errs.append("No heat is being generated: give at least one heat source positive power.")
     seen = set()
     for s in project.get("sources", []):
         if s["ref"] not in refs:
@@ -468,6 +470,9 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
         seen.add(s["ref"])
         b = s["body"]
         bm = step_model(s)
+        if float(s.get("power") or 0) <= 0 and not bm:
+            errs.append(f"{s['ref']}: a zero-power part needs a STEP model (Part models step).")
+            continue
         if bm:
             kept = [r for r in bm["solids"] if r.get("role") in ("source", "conductor")]
             if not kept:
@@ -475,7 +480,8 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
             for r in kept:
                 if float(r.get("k") or 0) <= 0:
                     errs.append(f"{s['ref']}: solid '{r.get('name', r['id'])}' needs a conductivity > 0.")
-            if not any(r.get("role") == "source" and float(r.get("power") or 0) > 0 for r in bm["solids"]):
+            if (float(s.get("power") or 0) > 0 and
+                    not any(r.get("role") == "source" and float(r.get("power") or 0) > 0 for r in bm["solids"])):
                 errs.append(f"{s['ref']}: no solid of its 3D model generates heat; set a power on at least one (Part models step).")
             if s["attach"]["t"] > 0 and s["attach"]["k"] <= 0:
                 errs.append(f"{s['ref']}: solder conductivity must be > 0.")

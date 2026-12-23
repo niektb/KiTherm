@@ -2046,6 +2046,38 @@ is built from the footprint's STEP model (`parts3d/`).
 
 A VRML-only model has no solids: pick a STEP file, or keep the box.
 
+### Adding a CAD heatsink
+
+KiTherm reads the STEP model attached to a heat-source footprint. To include a
+custom heatsink, model the package and heatsink as one assembly in your CAD
+tool, then export the assembly as STEP (AP214 or AP242 with solids and colours
+preserved when available). Keep the component body, thermal interface and
+heatsink as separate solids; this lets the solver assign their conductivities
+independently. A simple base and fin geometry is usually enough for a first
+thermal estimate. Small decorative details add mesh cost without improving
+the thermal result.
+
+In KiCad, open the component footprint properties, add the STEP file under
+**3D Models**, and set its scale, rotation and offset so the model origin and
+package pads line up with the footprint. Prefer a project-relative path such
+as `${KIPRJMOD}/3d/heatsink.step`, and keep the STEP file with the project so
+the board remains portable. Exporting a STEP file from CAD does not by itself
+make it thermal: the file must be assigned to the footprint used by the board.
+
+Add the powered component and the heatsink footprint in **Heat sources**.
+Set the heatsink's power to **0 W**, then open **Part models** and choose its
+STEP model. Mark the package body as **makes heat** and the heatsink base and
+fins as **carries heat**. Give each solid a suitable material or conductivity.
+At least one part in the project must still have positive power. The heatsink
+can be a separate footprint; its solids are kept as passive thermal geometry
+and can conduct heat from the powered package when the STEP solids physically
+touch. A gap means no conductive interface. The powered package's board
+contact still follows its footprint pads and configured solder layer.
+
+KiTherm does not infer thermal paste between the package and heatsink. Model a
+finite interface layer as its own solid and give it the TIM conductivity, or
+let touching faces represent ideal contact.
+
 **Solids.** Each solid of the STEP file is one row, named from the STEP
 assembly labels and coloured from the STEP colours.
 - A FreeCAD inductor model, for example, gives "17 Turn Wire",

@@ -140,8 +140,8 @@
     <!-- 3 PART MODELS (internal step 9) -->
     <section class="step" data-step="9">
       <h2>3 · Part models — real 3D bodies for the parts that matter</h2>
-      <p class="hint">By default a heat source is a box. Here you can use the part's own STEP model instead, solid by solid: say which solids make the heat (the winding of an inductor, the body of an IC), which only carry it (leads, terminals, core, moulding) and which to leave out. Each part sits on solder under its pads. Pick a part on the left, set it up, then go to the next one.</p>
-      <div class="box pmparts"><h3>Heat sources</h3><div class="pmlist" id="pmList"></div></div>
+      <p class="hint">By default a heat source is a box. Use a footprint STEP model for detailed solids, or add a passive part at 0 W to include a heatsink without generating heat. Set its solids to carries heat and assign their materials. At least one other part must generate heat. Each part sits on solder under its pads. Pick a part on the left, set it up, then go to the next one.</p>
+      <div class="box pmparts"><h3>Thermal parts</h3><div class="pmlist" id="pmList"></div></div>
       <div id="pmMain">
         <div class="two">
           <div class="col">

@@ -83,6 +83,13 @@ def _step_source(gmsh, board, board_file, fp, src, groups, kinds, part_size, pol
         if roles[k] == "source":
             log(f"warning: {src['ref']}: '{names[k]}' makes heat but touches nothing that leads to the board; "
                 "its heat can only leave through a convection boundary on that part's faces")
+        elif float(src.get("power") or 0) <= 0:
+            # A passive footprint may be a heatsink mounted above the board,
+            # contacting a powered package rather than the PCB. The cross-part
+            # contact check in model.checks can establish that connection once
+            # all footprint solids are placed together.
+            log(f"note: {src['ref']}: passive solid '{names[k]}' does not reach the board; "
+                "it is kept so it can conduct heat from another part")
         else:
             drop2.add(k)
             log(f"note: {src['ref']}: '{names[k]}' touches nothing that leads to the board (air gaps or line "

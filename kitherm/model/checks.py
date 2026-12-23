@@ -81,6 +81,7 @@ def _drop_floating(gmsh, owner, kinds, proj, log, crossed=()):
     if not floating:
         return
     roles = {}
+    passive_refs = {s["ref"] for s in proj.get("sources", []) if float(s.get("power") or 0) <= 0}
     for s in proj.get("sources", []):
         bm = P.step_model(s)
         if bm:
@@ -91,7 +92,7 @@ def _drop_floating(gmsh, owner, kinds, proj, log, crossed=()):
         k = owner[v]
         r = roles.get((kinds[k]["ref"], kinds[k]["solid"]), {})
         label = f"{kinds[k]['ref']} '{kinds[k].get('solid_name')}'"
-        if r.get("role") == "source" and float(r.get("power") or 0) > 0:
+        if (r.get("role") == "source" and float(r.get("power") or 0) > 0) or kinds[k].get("ref") in passive_refs:
             warn.append(label)
         else:
             drop.append(v)
@@ -110,5 +111,10 @@ def _drop_floating(gmsh, owner, kinds, proj, log, crossed=()):
                          "Widen the region to take in the whole part (Fit around heat sources), or move it so the "
                          "part is wholly outside (then it is left out).")
     for label in dict.fromkeys(warn):
-        log(f"warning: {label} makes heat but touches nothing else in the model; its heat can only leave "
-            "through a convection boundary on that part's faces")
+        ref = label.split(" ", 1)[0]
+        if ref in passive_refs:
+            log(f"warning: passive part {label} is disconnected from the board and other modeled solids; "
+                "it is kept in the model but transfers no heat until its solids make contact")
+        else:
+            log(f"warning: {label} makes heat but touches nothing else in the model; its heat can only leave "
+                "through a convection boundary on that part's faces")
