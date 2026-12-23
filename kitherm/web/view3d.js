@@ -22,6 +22,8 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
   el.style.position = "relative";
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   renderer.localClippingEnabled = true;               // section planes (mesh preview)
   el.appendChild(renderer.domElement);
   const overlay = document.createElement("div");
@@ -41,13 +43,41 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
     }, { capture: true });
     Z.decorate(el);
   }
-  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-  sun.position.set(0.6, 1.4, 0.9);
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.5);
-  fill.position.set(-1, 0.4, -0.8);
+  const hemi = new THREE.HemisphereLight(0xeaf2ff, 0x574b3e, 1.15);
+  scene.add(hemi);
+  const keyLight = new THREE.DirectionalLight(0xfff0d8, 2.2);
+  keyLight.position.set(-0.8, 1.8, 1.1);
+  scene.add(keyLight);
+  const fill = new THREE.DirectionalLight(0xc8dcff, 0.85);
+  fill.position.set(1.2, 0.7, -1.0);
   scene.add(fill);
+  const rim = new THREE.DirectionalLight(0xffffff, 1.1);
+  rim.position.set(0.2, 1.0, -1.8);
+  scene.add(rim);
+  const look = el.id === "v3d7" ? "technical" : "studio";
+  const shading = "balanced";
+  function applyLook() {
+    const studio = look === "studio";
+    renderer.toneMapping = studio ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = studio ? 1.05 : 1;
+    hemi.intensity = studio ? 1.15 : 0.9;
+    keyLight.intensity = studio ? 2.2 : 1.5;
+    fill.intensity = studio ? 0.85 : 0.35;
+    rim.intensity = studio ? 1.1 : 0.25;
+  }
+  function applyShading() {
+    if (!content) return;
+    content.traverse((o) => {
+      if (!o.userData.shadeBase || !o.material) return;
+      if (o.geometry !== o.userData.shadeBase) o.geometry.dispose();
+      o.geometry = shading === "balanced" ? creaseGeometry(o.userData.shadeBase, 48) : o.userData.shadeBase;
+      for (const m of [].concat(o.material)) {
+        m.flatShading = shading === "faceted";
+        m.needsUpdate = true;
+      }
+    });
+  }
+  applyLook();
   let content = null, labels = [], disposed = false;
   // opacity slider (applies to materials flagged with userData.fade)
   const key = "kt_opacity_" + (el.id || "v");
@@ -189,6 +219,7 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
       clearContent();
       content = group;
       scene.add(group);
+      applyShading();
       applyOpacity();
       overlay.innerHTML = "";
       labels = (group.userData.labels || []).map((l) => {
@@ -366,6 +397,7 @@ export function boardScene(board, opts = {}) {
           g.computeVertexNormals();
           const m = new THREE.Mesh(g, solidMat(r, opts.stepColour || "model", f.ref === opts.focusRef ? opts.selected : null));
           m.userData.ref = f.ref === opts.focusRef ? r.id : f.ref;
+          m.userData.shadeBase = g;
           sub.add(m);
         }
         group.add(sub);
@@ -443,6 +475,45 @@ export function padRings(marks, map) {
 
 // ------------------------------------------------------------------ part models
 const ROLE_COLORS = ["#ea580c", "#f97316", "#c2410c", "#fb923c", "#9a3412"];
+function creaseGeometry(source, angleDeg) {
+  const p = source.attributes.position, ix = source.index;
+  if (!ix) return source;
+  const faceCount = ix.count / 3, normals = new Array(faceCount), around = new Map();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let f = 0; f < faceCount; f++) {
+    const ia = ix.getX(3 * f), ib = ix.getX(3 * f + 1), ic = ix.getX(3 * f + 2);
+    a.fromBufferAttribute(p, ia); b.fromBufferAttribute(p, ib); c.fromBufferAttribute(p, ic);
+    n.subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+    normals[f] = n.clone();
+    for (const v of [ia, ib, ic]) {
+      if (!around.has(v)) around.set(v, []);
+      around.get(v).push(f);
+    }
+  }
+  const cos = Math.cos(angleDeg * Math.PI / 180), outN = new Float32Array(ix.count * 3), sourceIndex = new Uint32Array(ix.count);
+  const expanded = Object.entries(source.attributes).filter(([name]) => name !== "normal").map(([name, attr]) => {
+    const array = new attr.array.constructor(ix.count * attr.itemSize);
+    return { name, attr, array };
+  });
+  const sum = new THREE.Vector3();
+  for (let f = 0; f < faceCount; f++) for (let corner = 0; corner < 3; corner++) {
+    const k = 3 * f + corner, v = ix.getX(k), face = normals[f];
+    sum.set(0, 0, 0);
+    for (const neighbor of around.get(v)) if (face.dot(normals[neighbor]) >= cos) sum.add(normals[neighbor]);
+    sum.normalize();
+    for (const { attr, array } of expanded) for (let j = 0; j < attr.itemSize; j++) {
+      array[k * attr.itemSize + j] = attr.array[v * attr.itemSize + j];
+    }
+    sourceIndex[k] = v;
+    outN[3 * k] = sum.x; outN[3 * k + 1] = sum.y; outN[3 * k + 2] = sum.z;
+  }
+  const g = new THREE.BufferGeometry();
+  for (const { name, attr, array } of expanded) g.setAttribute(name, new THREE.BufferAttribute(array, attr.itemSize, attr.normalized));
+  g.setAttribute("normal", new THREE.BufferAttribute(outN, 3));
+  g.setAttribute("sourceIndex", new THREE.BufferAttribute(sourceIndex, 1));
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  return g;
+}
 function solidMat(r, colour, selected, k = 0) {
   let c;
   if (r.hex) c = new THREE.Color(r.hex);                 // the solids table's colour (partmodels.js)
@@ -485,7 +556,7 @@ export function partScene(rows, { roles = {}, colour = "role", colours = {}, lay
     g.computeBoundingBox();
     all.union(g.boundingBox);
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial());
-    m.userData.ref = r.id; m.userData.row = r;
+    m.userData.ref = r.id; m.userData.row = r; m.userData.shadeBase = g;
     group.add(m);
     return m;
   });
@@ -1052,7 +1123,7 @@ export function resultsScene(buffer, { zScale = 1, range = null } = {}) {
   g.computeVertexNormals();
   const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
   mesh.material.userData.fade = 1;
-  mesh.userData.hover = true;
+  mesh.userData.hover = true; mesh.userData.shadeBase = g;
   const group = new THREE.Group();
   group.add(mesh);
   group.userData = { labels: [], head, T, cx, cy, zScale, lo, hi };
@@ -1061,6 +1132,16 @@ export function resultsScene(buffer, { zScale = 1, range = null } = {}) {
     const c = g.attributes.color.array;
     for (let i = 0; i < n; i++) paint((T[i] - l) / Math.max(h - l, 1e-12), c, 3 * i);
     g.attributes.color.needsUpdate = true;
+    if (mesh.geometry !== g) {
+      const shown = mesh.geometry, colors = shown.attributes.color?.array, source = shown.attributes.sourceIndex;
+      if (colors && source) {
+        for (let i = 0; i < source.count; i++) {
+          const j = source.getX(i) * 3;
+          colors[3 * i] = c[j]; colors[3 * i + 1] = c[j + 1]; colors[3 * i + 2] = c[j + 2];
+        }
+        shown.attributes.color.needsUpdate = true;
+      }
+    }
     group.userData.lo = l; group.userData.hi = h;
   };
   return group;
@@ -1072,5 +1153,7 @@ export function hitTemperature(group, hit) {
   const tri = new THREE.Triangle(new THREE.Vector3().fromBufferAttribute(p, f.a), new THREE.Vector3().fromBufferAttribute(p, f.b), new THREE.Vector3().fromBufferAttribute(p, f.c));
   const local = hit.object.worldToLocal(hit.point.clone());
   const w = tri.getBarycoord(local, new THREE.Vector3());
-  return w.x * T[f.a] + w.y * T[f.b] + w.z * T[f.c];
+  const ix = g.attributes.sourceIndex;
+  const a = ix ? ix.getX(f.a) : f.a, b = ix ? ix.getX(f.b) : f.b, c = ix ? ix.getX(f.c) : f.c;
+  return w.x * T[a] + w.y * T[b] + w.z * T[c];
 }
