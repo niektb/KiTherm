@@ -525,7 +525,11 @@
                 <span class="btns"><button id="r3dTop">Top view</button><button id="r3dBottom">Bottom view</button><button id="r3dIso">3D view</button></span></span>
             </div>
             <div class="mapwrap viewer" id="mapWrap"><canvas id="map"></canvas><div id="mapTip" class="tip hidden"></div></div>
-            <div class="v3dwrap hidden" id="r3dWrap"><div class="v3d res viewer" id="v3d7"></div><div id="r3dTip" class="tip hidden"></div><p class="hint" id="r3dNote"></p>
+            <div class="v3dwrap hidden" id="r3dWrap"><div class="v3d res viewer" id="v3d7"></div>
+              <label class="v3d-palette-control" id="r3dPaletteControl">palette
+                <select id="r3dPalette"><option value="inferno">Inferno</option><option value="viridis">Viridis</option><option value="plasma">Plasma</option><option value="turbo">Turbo</option><option value="blue-white-red">Cool to Hot</option></select>
+              </label>
+              <div id="r3dTip" class="tip hidden"></div><p class="hint" id="r3dNote"></p>
               <div class="row tight wrap hidden" id="airCtl" title="a section through the air around the board (forced air, airflow simulation)">
                 <b>Air</b>
                 <select id="airPlane"><option value="off">off</option><option value="along">section along the flow</option><option value="across">section across the flow</option><option value="level">level above the board</option></select>
@@ -536,7 +540,7 @@
                 <label class="chk" id="airOwnL" title="air temperature on its own colour scale instead of the board's"><input type="checkbox" id="airOwn"> own scale</label>
               </div>
               <p class="hint" id="airNote"></p></div>
-            <div class="legend"><span id="lgMin"></span><div class="bar" id="lgBar"></div><span id="lgMax"></span><span id="lgUnit">°C</span></div>
+            <div class="legend" id="lgLegend"><span id="lgMin"></span><div class="bar" id="lgBar"></div><span id="lgMax"></span><span id="lgUnit">°C</span></div>
             <div class="row tight rangectl"><label class="chk"><input type="checkbox" id="rgAuto" checked> auto range</label>
               <label>min <input type="number" id="rgMin" step="any" style="width:6em" disabled> °C</label>
               <label>max <input type="number" id="rgMax" step="any" style="width:6em" disabled> °C</label>

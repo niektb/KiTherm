@@ -67,7 +67,7 @@ window.KT_ZOOM = (() => {
 const S = {
   env: null, data: null, proj: null, path: null, step: 1, side: "top",
   activeBc: 0, view: "top", sliceAx: "x", jobSince: 0, polling: null,
-  result: null, viewData: null, saveTimer: null,
+  result: null, viewData: null, saveTimer: null, tempPalette: "inferno",
 };
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2675,7 +2675,7 @@ function setRange(update) {
   changed();
   if (S.view === "3d" && viewers.v3d7?._group) {
     const g = viewers.v3d7._group, h0 = g.userData.head;
-    const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h);
+    const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h, S.tempPalette);
     mainBar3d();
     // the air section follows the board's scale, unless it has its own
     g.children.filter((c) => c.userData.airSlice && !c.userData.own && c.userData.recolor &&
@@ -2791,7 +2791,7 @@ function colorBarMark(key, v) {
   m.style.top = (100 * Math.max(0, Math.min(1, (hi - v) / (hi - lo)))).toFixed(2) + "%";
   m.classList.remove("hidden");
 }
-// the main bar from the 3D group shown: temperature (inferno, the colour range) or h (viridis)
+// Side bar in the 3D canvas is the Results legend; the bottom legend is for 2D views.
 function mainBar3d() {
   const g = viewers.v3d7?._group;
   if (!g || !S.V3) return;
@@ -2801,7 +2801,8 @@ function mainBar3d() {
     colorBar("main", { lo: 0, hi: h.T_max, paint: vir, title: "h W/m²K", tip: "the heat-transfer coefficient h; grey: no convection" });
   } else {
     const c = S.rangeClamp || {};
-    colorBar("main", { lo: g.userData.lo, hi: g.userData.hi, paint: cmap, title: "°C", clampLo: c.lo, clampHi: c.hi,
+    const paint = (t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`;
+    colorBar("main", { lo: g.userData.lo, hi: g.userData.hi, paint, title: "°C", clampLo: c.lo, clampHi: c.hi,
       tip: c.lo || c.hi ? "manual colour range: ▲ / ▼ the data goes beyond it (clamped)" : "temperature" });
   }
 }
@@ -2819,9 +2820,10 @@ async function load3dResult(refit = false) {
     S.res3d = { case: name, path: S.path, stamp, field, buffer: await r.arrayBuffer() };
     refit = !keepView;               // T <-> h on the same case: keep the camera
   }
-  const g = V.resultsScene(S.res3d.buffer, { zScale: parseFloat($("#r3dZ").value) || 1 });
+  const g = V.resultsScene(S.res3d.buffer, { zScale: parseFloat($("#r3dZ").value) || 1, palette: S.tempPalette });
   const isH = g.userData.head.field === "h";
-  if (!isH) { const h0 = g.userData.head; const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h); }
+  $("#r3dPaletteControl").classList.toggle("hidden", isH);
+  if (!isH) { const h0 = g.userData.head; const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h, S.tempPalette); }
   const vw = await viewer("v3d7", { opacity: 1, onHover: (hit, x, y) => {
     const tip = $("#r3dTip");
     if (!hit) { tip.classList.add("hidden"); colorBarMark("main", null); return; }
@@ -2840,6 +2842,8 @@ async function load3dResult(refit = false) {
     }
     tip.style.left = x + 14 + "px"; tip.style.top = y + 14 + "px";
   } });
+  const paletteControl = $("#r3dPaletteControl");
+  if (paletteControl && paletteControl.parentElement !== $("#v3d7")) $("#v3d7").appendChild(paletteControl);
   vw._group = g;
   vw.show(g, { refit: refit || !vw._shown }); vw._shown = true;
   mainBar3d();
@@ -2875,7 +2879,8 @@ async function load3dResult(refit = false) {
     }
   } else {
     $("#lgUnit").textContent = "°C";
-    $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(cmap).join(",")})`;
+    const paint = (t) => `rgb(${V.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`;
+    $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(paint).join(",")})`;
     $("#r3dNote").textContent = `${h.triangles.toLocaleString()} surface triangles, ${(S.res3d.buffer.byteLength / 1e6).toFixed(1)} MB · drag to rotate, Ctrl + scroll (or pinch) to zoom, hover for the temperature${h.note ? " · " + h.note : ""}`;
   }
 }
@@ -2884,6 +2889,7 @@ async function loadView() {
   const is3d = S.view === "3d" || S.view === "h";
   if (!is3d) $$(".rangectl").forEach((e) => e.classList.remove("hidden"));
   $("#mapWrap").classList.toggle("hidden", is3d); $("#r3dWrap").classList.toggle("hidden", !is3d);
+  $("#lgLegend").classList.toggle("hidden", is3d);
   $("#r3dCtl").classList.toggle("hidden", !is3d);
   if (is3d) { $("#sliceCtl").classList.add("hidden"); return load3dResult(); }
   const q = { project: S.path, case: name, kind: S.view };
@@ -3122,6 +3128,22 @@ function wire() {
   $$("#mpAx button").forEach((b) => (b.onclick = () => { S.mpAx = b.dataset.ax; $$("#mpAx button").forEach((x) => x.classList.toggle("on", x === b)); loadMeshPreview(); }));
   $("#mpSrc").onchange = loadMeshPreview;
   $("#r3dZ").addEventListener("change", () => load3dResult());
+  try {
+    const savedPalette = localStorage.getItem("kt_results_temp_palette");
+    if (["inferno", "viridis", "plasma", "turbo", "blue-white-red"].includes(savedPalette)) S.tempPalette = savedPalette;
+  } catch (e) { /* storage blocked */ }
+  $("#r3dPalette").value = S.tempPalette;
+  $("#r3dPalette").addEventListener("change", (e) => {
+    S.tempPalette = e.target.value;
+    try { localStorage.setItem("kt_results_temp_palette", S.tempPalette); } catch (err) { /* storage blocked */ }
+    const g = viewers.v3d7?._group;
+    if (g && g.userData.head.field !== "h") {
+      g.userData.recolor(g.userData.lo, g.userData.hi, S.tempPalette);
+      mainBar3d();
+      $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map((t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`).join(",")})`;
+      viewers.v3d7.render();
+    }
+  });
   $("#r3dTop").onclick = () => viewers.v3d7?.top();
   $("#r3dBottom").onclick = () => viewers.v3d7?.bottom();
   $("#r3dIso").onclick = () => load3dResult(true);
