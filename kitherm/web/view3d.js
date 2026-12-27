@@ -56,8 +56,8 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
   scene.add(rim);
   const look = el.id === "v3d7" ? "technical" : "studio";
   let shading = "balanced";
-  // The results surface is viewed from above, so its underside can fall into
-  // the ground colour of the hemisphere light. Add a gentle lower fill there.
+  // Board and Results views need lower illumination when inspecting the bottom.
+  // The studio's dark hemisphere ground otherwise hides underside details.
   const bottomFill = new THREE.DirectionalLight(0xdce8ff, 0.55);
   bottomFill.position.set(0, -1, 0);
   scene.add(bottomFill);
@@ -87,12 +87,13 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
     renderer.toneMapping = studio ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
     renderer.toneMappingExposure = studio ? 1.05 : 1;
     const results = el.id === "v3d7";
-    hemi.groundColor.set(results ? 0xdce8ff : 0x574b3e);
+    const litUnderside = results || el.id === "v3d1";
+    hemi.groundColor.set(litUnderside ? 0xdce8ff : 0x574b3e);
     hemi.intensity = results ? 1.35 : studio ? 1.15 : 0.9;
     keyLight.intensity = results ? 2.0 : studio ? 2.2 : 1.5;
     fill.intensity = results ? 0.3 : studio ? 0.85 : 0.35;
     rim.intensity = results ? 0.15 : studio ? 1.1 : 0.25;
-    bottomFill.intensity = results ? 1.55 : 0;
+    bottomFill.intensity = litUnderside ? 1.55 : 0;
     originalAmbient.intensity = 0;
     originalSun.intensity = 0;
     originalFill.intensity = 0;
