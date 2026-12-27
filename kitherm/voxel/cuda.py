@@ -90,3 +90,4 @@ class Cuda:
 
     def sync(self):
         self.cp.cuda.runtime.deviceSynchronize()
+

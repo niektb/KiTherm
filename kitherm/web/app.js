@@ -66,8 +66,8 @@ window.KT_ZOOM = (() => {
 
 const S = {
   env: null, data: null, proj: null, path: null, step: 1, side: "top",
-  activeBc: 0, view: "top", sliceAx: "x", jobSince: 0, polling: null,
-  result: null, viewData: null, saveTimer: null,
+  activeBc: 0, view: "3d", sliceAx: "x", jobSince: 0, polling: null,
+  result: null, viewData: null, viewRequest: 0, saveTimer: null, tempPalette: "inferno",
 };
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -534,7 +534,7 @@ function renderStep1() {
 // Board › Method: the mesh method (Gmsh + Elmer / SPARTA) or the voxel method
 // (a rectilinear grid on the GPU, kitherm/voxel); always shown since 0.4.0
 const METHODS = [["mesh", "Gmsh mesh", "Gmsh meshes the board and the parts; Elmer or SPARTA solves. Every feature, any computer."],
-  ["voxel", "Voxel grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved on the GPU: no mesh to build, seconds to a minute. Apple Silicon Macs use Metal; NVIDIA GPUs use CUDA for board and airflow solves. CUDA requires the voxel-cuda install extra."]];
+  ["voxel", "Voxel grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved on the GPU: no mesh to build, seconds to a minute. Apple Silicon Macs use Metal; NVIDIA GPUs use CUDA for board and airflow solves. CUDA requires the voxel-cuda install extra. Some studies and post-processing tools are available only for board-only solves."]];
 const isVoxel = () => !!(S.proj && S.proj.method === "voxel");
 // body.voxel hides the mesh-only controls (.meshonly) and shows .voxelonly ones; step 7 becomes "Voxel grid"
 function applyMethod() {
@@ -2547,14 +2547,14 @@ async function applyAirSlice() {
   const V = await v3(), h = V.parseAir(buf).head;
   const own = field === "speed" || $("#airOwn").checked;
   const lo = own ? (field === "speed" ? 0 : h.T_min) : g.userData.lo, hi = own ? h.T_max : g.userData.hi;
-  const sg = V.airSliceGroup(buf, { cx: g.userData.cx, cy: g.userData.cy, zScale: g.userData.zScale || 1, lo, hi, arrows: $("#airArrows").checked });
+  const sg = V.airSliceGroup(buf, { cx: g.userData.cx, cy: g.userData.cy, zScale: g.userData.zScale || 1, lo, hi, arrows: $("#airArrows").checked, palette: S.tempPalette });
   sg.userData.airSlice = true;
   g.add(sg);
   vw.render();
   sg.userData.own = own;
   if (own) {
     const vir = (t) => `rgb(${V.viridis(t).map(Math.round).join(",")})`;
-    colorBar("air", { lo, hi, n: 5, paint: field === "speed" ? vir : cmap, title: field === "speed" ? "air m/s" : "air °C",
+    colorBar("air", { lo, hi, n: 5, paint: field === "speed" ? vir : (t) => `rgb(${V.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`, title: field === "speed" ? "air m/s" : "air °C",
       tip: field === "speed" ? "air speed, its own scale" : "air temperature, its own scale" });
   }
   const un = h.undershoot || {};
@@ -2675,7 +2675,7 @@ function setRange(update) {
   changed();
   if (S.view === "3d" && viewers.v3d7?._group) {
     const g = viewers.v3d7._group, h0 = g.userData.head;
-    const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h);
+    const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h, S.tempPalette);
     mainBar3d();
     // the air section follows the board's scale, unless it has its own
     g.children.filter((c) => c.userData.airSlice && !c.userData.own && c.userData.recolor &&
@@ -2791,7 +2791,7 @@ function colorBarMark(key, v) {
   m.style.top = (100 * Math.max(0, Math.min(1, (hi - v) / (hi - lo)))).toFixed(2) + "%";
   m.classList.remove("hidden");
 }
-// the main bar from the 3D group shown: temperature (inferno, the colour range) or h (viridis)
+// Side bar in the 3D canvas is the Results legend; the bottom legend is for 2D views.
 function mainBar3d() {
   const g = viewers.v3d7?._group;
   if (!g || !S.V3) return;
@@ -2801,7 +2801,8 @@ function mainBar3d() {
     colorBar("main", { lo: 0, hi: h.T_max, paint: vir, title: "h W/m²K", tip: "the heat-transfer coefficient h; grey: no convection" });
   } else {
     const c = S.rangeClamp || {};
-    colorBar("main", { lo: g.userData.lo, hi: g.userData.hi, paint: cmap, title: "°C", clampLo: c.lo, clampHi: c.hi,
+    const paint = (t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`;
+    colorBar("main", { lo: g.userData.lo, hi: g.userData.hi, paint, title: "°C", clampLo: c.lo, clampHi: c.hi,
       tip: c.lo || c.hi ? "manual colour range: ▲ / ▼ the data goes beyond it (clamped)" : "temperature" });
   }
 }
@@ -2819,10 +2820,27 @@ async function load3dResult(refit = false) {
     S.res3d = { case: name, path: S.path, stamp, field, buffer: await r.arrayBuffer() };
     refit = !keepView;               // T <-> h on the same case: keep the camera
   }
-  const g = V.resultsScene(S.res3d.buffer, { zScale: parseFloat($("#r3dZ").value) || 1 });
+  const g = V.resultsScene(S.res3d.buffer, { zScale: parseFloat($("#r3dZ").value) || 1, palette: S.tempPalette });
+  const probeList = window.pointProbesFor3D?.() || [];
+  if (probeList.length) {
+    g.children[0]?.geometry?.computeBoundingSphere();
+    const radius = g.children[0]?.geometry?.boundingSphere?.radius / 180 || 0.5;
+    probeList.forEach((probe, i) => {
+      const marker = new V.THREE.Mesh(new V.THREE.SphereGeometry(radius, 12, 8),
+        new V.THREE.MeshBasicMaterial({ color: Charts.cat(i), depthTest: false }));
+      marker.position.set(probe.x - g.userData.cx, probe.z * g.userData.zScale, probe.y - g.userData.cy);
+      marker.renderOrder = 20; marker.userData.probeMarker = true; g.add(marker);
+    });
+  }
   const isH = g.userData.head.field === "h";
-  if (!isH) { const h0 = g.userData.head; const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h); }
-  const vw = await viewer("v3d7", { opacity: 1, onHover: (hit, x, y) => {
+  $("#r3dPaletteControl").classList.toggle("hidden", isH);
+  if (!isH) { const h0 = g.userData.head; const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h, S.tempPalette); }
+  const vw = await viewer("v3d7", { opacity: 1, onPointPick: (point) => {
+    const group = viewers.v3d7?._group;
+    if (!group || !window.placeProbeFrom3D) return;
+    window.placeProbeFrom3D(point.x + group.userData.cx, point.z + group.userData.cy,
+      point.y / (group.userData.zScale || 1));
+  }, onHover: (hit, x, y) => {
     const tip = $("#r3dTip");
     if (!hit) { tip.classList.add("hidden"); colorBarMark("main", null); return; }
     tip.classList.remove("hidden");
@@ -2875,36 +2893,43 @@ async function load3dResult(refit = false) {
     }
   } else {
     $("#lgUnit").textContent = "°C";
-    $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(cmap).join(",")})`;
+    const paint = (t) => `rgb(${V.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`;
+    $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(paint).join(",")})`;
     $("#r3dNote").textContent = `${h.triangles.toLocaleString()} surface triangles, ${(S.res3d.buffer.byteLength / 1e6).toFixed(1)} MB · drag to rotate, Ctrl + scroll (or pinch) to zoom, hover for the temperature${h.note ? " · " + h.note : ""}`;
   }
 }
 async function loadView() {
+  const request = ++S.viewRequest;
   const name = $("#caseSel").value;
   const is3d = S.view === "3d" || S.view === "h";
   if (!is3d) $$(".rangectl").forEach((e) => e.classList.remove("hidden"));
   $("#mapWrap").classList.toggle("hidden", is3d); $("#r3dWrap").classList.toggle("hidden", !is3d);
+  $("#lgLegend").classList.toggle("hidden", is3d);
   $("#r3dCtl").classList.toggle("hidden", !is3d);
+  const diff = S.diffMaps && S.view !== "slice" && S.view !== "3d" && S.diffMaps[S.view];
+  $("#r3dPaletteControl").classList.toggle("hidden", S.view === "h" || !!diff);
   if (is3d) { $("#sliceCtl").classList.add("hidden"); return load3dResult(); }
   const q = { project: S.path, case: name, kind: S.view };
   if (S.view === "slice") {
     const f = fpByRef($("#sliceSrc").value);
     if (!f) return;
     const [, , cx, cy] = boxDims(f.box);
-    q.kind = "slice"; q.axis = S.sliceAx; q.pos = S.sliceAx === "x" ? cy : cx;
+    const off = parseFloat($("#sliceOffset").value) || 0;
+    q.kind = "slice"; q.axis = S.sliceAx;
+    q.pos = (S.sliceAx === "x" ? cy : cx) + off;
   }
   $("#sliceCtl").classList.toggle("hidden", S.view !== "slice");
-  try { S.viewData = await api("view", undefined, q); } catch (e) { alert(e.message); return; }
-  drawMap();
+  $("#sliceZScaleCtl").classList.toggle("hidden", S.view !== "slice");
+  let data;
+  try { data = await api("view", undefined, q); } catch (e) { if (request === S.viewRequest) alert(e.message); return; }
+  if (request !== S.viewRequest || S.view === "3d" || S.view === "h") return;
+  S.viewData = data;
+  // The result panel may just have become visible. Wait until the browser has
+  // applied its new dimensions before sizing and painting the canvas.
+  requestAnimationFrame(() => { if (request === S.viewRequest) drawMap(); });
 }
 
-// colour map (inferno-like)
-const CMAP = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
-function cmap(t) {
-  t = Math.max(0, Math.min(1, t)) * (CMAP.length - 1);
-  const i = Math.min(CMAP.length - 2, Math.floor(t)), f = t - i, a = CMAP[i], b = CMAP[i + 1];
-  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
-}
+function cmap(t) { return `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`; }
 function drawMap() {
   // Analysis > Compare cases: the difference map replaces the temperatures (top / bottom)
   const diff = S.diffMaps && S.view !== "slice" && S.view !== "3d" ? S.diffMaps[S.view] : null;
@@ -2920,6 +2945,11 @@ function drawMap() {
   const T = v.T.flat ? v.T.flat() : v.T;
   let lo = Infinity, hi = -Infinity;
   for (const t of T) { if (t === null) continue; if (t < lo) lo = t; if (t > hi) hi = t; }
+  // Empty slices have no samples; use the finite case limits in their legend.
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    lo = Number.isFinite(+v.T_min) ? +v.T_min : 0;
+    hi = Number.isFinite(+v.T_max) ? +v.T_max : lo + 1;
+  }
   if (hi - lo < 1e-9) hi = lo + 1e-9;
   let cmapUsed = cmap;
   if (diff) {                    // diverging, centred on 0
@@ -2930,6 +2960,15 @@ function drawMap() {
   } else [lo, hi] = colourRange(lo, hi);
   $("#lgUnit").textContent = diff ? `K (${AN.compare.other} − ${AN.compare.case})` : "°C";
   $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(cmapUsed).join(",")})`;
+  if (S.view === "slice" && !v.polys.length) {
+    S.mapXf = null;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted");
+    ctx.font = `${0.95 * remPx() * dpr}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.fillText("No solved material intersects this plane", cv.width / 2, cv.height / 2);
+    ctx.textAlign = "start";
+    return;
+  }
   // geometry bounds
   let xs = [], ys = [];
   let polys;
@@ -2977,7 +3016,8 @@ function drawMap() {
   } else {
     ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted");
     ctx.font = `${0.8 * remPx() * dpr}px system-ui`;
-    ctx.fillText(`section ${S.sliceAx === "x" ? "along x at y" : "along y at x"} = ${fmt(v.pos, 2)} mm · vertical scale ×${fmt(zs, 1)}`, pad, cv.height - 6 * dpr);
+    ctx.fillText(`section ${S.sliceAx === "x" ? "along x at y" : "along y at x"} = ${fmt(v.pos, 2)} mm · vertical scale ×${fmt(zs, 1)}`,
+      pad, cv.height - 6 * dpr);
   }
   if (typeof anaOverlay === "function") anaOverlay(ctx, S.mapXf);
 }
@@ -3122,6 +3162,29 @@ function wire() {
   $$("#mpAx button").forEach((b) => (b.onclick = () => { S.mpAx = b.dataset.ax; $$("#mpAx button").forEach((x) => x.classList.toggle("on", x === b)); loadMeshPreview(); }));
   $("#mpSrc").onchange = loadMeshPreview;
   $("#r3dZ").addEventListener("change", () => load3dResult());
+  try {
+    const savedPalette = localStorage.getItem("kt_results_temp_palette");
+    if (["inferno", "viridis", "plasma", "turbo", "blue-white-red"].includes(savedPalette)) S.tempPalette = savedPalette;
+  } catch (e) { /* storage blocked */ }
+  $("#r3dPalette").value = S.tempPalette;
+  $("#r3dPalette").addEventListener("change", (e) => {
+    S.tempPalette = e.target.value;
+    try { localStorage.setItem("kt_results_temp_palette", S.tempPalette); } catch (err) { /* storage blocked */ }
+    if (!["3d", "h"].includes(S.view)) { drawMap(); return; }
+    const g = viewers.v3d7?._group;
+    if (g && g.userData.head.field !== "h") {
+      g.userData.recolor(g.userData.lo, g.userData.hi, S.tempPalette);
+      g.children.filter((c) => c.userData.airSlice).forEach((c) => c.userData.recolor(g.userData.lo, g.userData.hi, S.tempPalette));
+      const airBar = document.querySelector('.v3d-cbar[data-k="air"]');
+      if (airBar && airBar.dataset.title === "air °C") {
+        const lo = +airBar.dataset.lo, hi = +airBar.dataset.hi;
+        colorBar("air", { lo, hi, n: 5, paint: (t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`, title: "air °C", tip: "air temperature, its own scale" });
+      }
+      mainBar3d();
+      $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map((t) => `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`).join(",")})`;
+      viewers.v3d7.render();
+    }
+  });
   $("#r3dTop").onclick = () => viewers.v3d7?.top();
   $("#r3dBottom").onclick = () => viewers.v3d7?.bottom();
   $("#r3dIso").onclick = () => load3dResult(true);
@@ -3228,12 +3291,23 @@ function wire() {
   $$("#viewSeg button").forEach((b) => (b.onclick = () => { S.view = b.dataset.view; S.viewUser = true; $$("#viewSeg button").forEach((x) => x.classList.toggle("on", x === b)); loadView(); }));
   $$("#sliceAx button").forEach((b) => (b.onclick = () => { S.sliceAx = b.dataset.ax; $$("#sliceAx button").forEach((x) => x.classList.toggle("on", x === b)); loadView(); }));
   $("#sliceSrc").onchange = loadView;
-  $("#zScale").onchange = drawMap;
+  $("#sliceOffset").onchange = loadView;
+  $("#zScale").onchange = (e) => {
+    const n = parseFloat(e.target.value);
+    if (e.target.value.trim() && (!Number.isFinite(n) || n <= 0)) e.target.value = "";
+    drawMap();
+  };
   $("#map").addEventListener("mousemove", mapHover);
   $("#map").addEventListener("mouseleave", () => $("#mapTip").classList.add("hidden"));
   window.addEventListener("resize", () => { if (S.step === 7) drawMap(); });
-  let mapW = 0;
-  new ResizeObserver(() => { const w = $("#mapWrap").clientWidth; if (S.step === 7 && w && w !== mapW) { mapW = w; drawMap(); } }).observe($("#mapWrap"));
+  let mapSize = "";
+  new ResizeObserver(() => {
+    const wrap = $("#mapWrap"), size = `${wrap.clientWidth}x${wrap.clientHeight}`;
+    if (S.step === 7 && wrap.clientWidth && wrap.clientHeight && size !== mapSize) {
+      mapSize = size;
+      requestAnimationFrame(drawMap);
+    }
+  }).observe($("#mapWrap"));
 }
 
 wire();

@@ -17,11 +17,13 @@ export const LAYER_COLORS = ["#d97706", "#7c3aed", "#16a34a", "#db2777", "#0891b
 export const layerColor = (i) => LAYER_COLORS[Math.max(0, i) % LAYER_COLORS.length];
 
 // ------------------------------------------------------------------ viewer
-export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.8 } = {}) {
+export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaultOpacity = 0.8 } = {}) {
   el.innerHTML = "";
   el.style.position = "relative";
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   renderer.localClippingEnabled = true;               // section planes (mesh preview)
   el.appendChild(renderer.domElement);
   const overlay = document.createElement("div");
@@ -41,13 +43,75 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
     }, { capture: true });
     Z.decorate(el);
   }
-  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-  sun.position.set(0.6, 1.4, 0.9);
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.5);
-  fill.position.set(-1, 0.4, -0.8);
+  const hemi = new THREE.HemisphereLight(0xeaf2ff, 0x574b3e, 1.15);
+  scene.add(hemi);
+  const keyLight = new THREE.DirectionalLight(0xfff0d8, 2.2);
+  keyLight.position.set(-0.8, 1.8, 1.1);
+  scene.add(keyLight);
+  const fill = new THREE.DirectionalLight(0xc8dcff, 0.85);
+  fill.position.set(1.2, 0.7, -1.0);
   scene.add(fill);
+  const rim = new THREE.DirectionalLight(0xffffff, 1.1);
+  rim.position.set(0.2, 1.0, -1.8);
+  scene.add(rim);
+  const look = el.id === "v3d7" ? "technical" : "studio";
+  let shading = "balanced";
+  // The results surface is viewed from above, so its underside can fall into
+  // the ground colour of the hemisphere light. Add a gentle lower fill there.
+  const bottomFill = new THREE.DirectionalLight(0xdce8ff, 0.55);
+  bottomFill.position.set(0, -1, 0);
+  scene.add(bottomFill);
+  // Keep the pre-product-lighting setup available for comparison in Results.
+  const originalAmbient = new THREE.AmbientLight(0xffffff, 0.75);
+  const originalSun = new THREE.DirectionalLight(0xffffff, 1.6);
+  originalSun.position.set(0.6, 1.4, 0.9);
+  const originalFill = new THREE.DirectionalLight(0xffffff, 0.5);
+  originalFill.position.set(-1, 0.4, -0.8);
+  scene.add(originalAmbient, originalSun, originalFill);
+  let originalRendering = false;
+  function applyLook() {
+    const studio = look === "studio";
+    if (el.id === "v3d7" && originalRendering) {
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.toneMappingExposure = 1;
+      hemi.intensity = 0;
+      keyLight.intensity = 0;
+      fill.intensity = 0;
+      rim.intensity = 0;
+      bottomFill.intensity = 0;
+      originalAmbient.intensity = 0.75;
+      originalSun.intensity = 1.6;
+      originalFill.intensity = 0.5;
+      return;
+    }
+    renderer.toneMapping = studio ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = studio ? 1.05 : 1;
+    const results = el.id === "v3d7";
+    hemi.groundColor.set(results ? 0xdce8ff : 0x574b3e);
+    hemi.intensity = results ? 1.35 : studio ? 1.15 : 0.9;
+    keyLight.intensity = results ? 2.0 : studio ? 2.2 : 1.5;
+    fill.intensity = results ? 0.3 : studio ? 0.85 : 0.35;
+    rim.intensity = results ? 0.15 : studio ? 1.1 : 0.25;
+    bottomFill.intensity = results ? 1.55 : 0;
+    originalAmbient.intensity = 0;
+    originalSun.intensity = 0;
+    originalFill.intensity = 0;
+  }
+  function applyShading() {
+    if (!content) return;
+    content.traverse((o) => {
+      if (!o.userData.shadeBase || !o.material) return;
+      if (o.geometry !== o.userData.shadeBase) o.geometry.dispose();
+      o.geometry = shading === "balanced" ? creaseGeometry(o.userData.shadeBase, 48) : o.userData.shadeBase;
+      for (const m of [].concat(o.material)) {
+        if (m.userData.originalFlatShading === undefined) m.userData.originalFlatShading = m.flatShading;
+        if (shading !== "original") m.flatShading = shading === "faceted";
+        else m.flatShading = m.userData.originalFlatShading;
+        m.needsUpdate = true;
+      }
+    });
+  }
+  applyLook();
   let content = null, labels = [], disposed = false;
   // opacity slider (applies to materials flagged with userData.fade)
   const key = "kt_opacity_" + (el.id || "v");
@@ -57,6 +121,24 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
   ctl.className = "v3d-opacity";
   ctl.innerHTML = `opacity <input type="range" min="0.1" max="1" step="0.05" value="${opacity}">`;
   el.appendChild(ctl);
+  if (el.id === "v3d7") {
+    const lightingToggle = document.createElement("button");
+    lightingToggle.type = "button";
+    lightingToggle.className = "v3d-render-toggle";
+    lightingToggle.textContent = "Use original render";
+    lightingToggle.setAttribute("aria-pressed", "false");
+    lightingToggle.addEventListener("click", () => {
+      originalRendering = !originalRendering;
+      shading = originalRendering ? "original" : "balanced";
+      lightingToggle.textContent = originalRendering ? "Use current render" : "Use original render";
+      lightingToggle.setAttribute("aria-pressed", String(originalRendering));
+      applyLook();
+      content?.userData.setOriginalRender?.(originalRendering);
+      applyShading();
+      render();
+    });
+    el.appendChild(lightingToggle);
+  }
   function applyOpacity() {
     if (!content) return;
     content.traverse((o) => {
@@ -157,13 +239,19 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
   let down = null;
   renderer.domElement.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY]));
   renderer.domElement.addEventListener("pointerup", (e) => {
-    if (!down || !onPick || !content) return;
+    if (!down || (!onPick && !onPointPick) || !content) return;
     if (Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-    const hit = ray.intersectObject(content, true).find((h) => h.object.userData.ref);
-    if (hit) onPick(hit.object.userData.ref);
+    const hits = ray.intersectObject(content, true);
+    if (onPointPick) {
+      const hit = hits.find((h) => h.object.isMesh && h.face && h.object.userData.hover &&
+        !h.object.userData.air && !h.object.userData.probeMarker);
+      if (hit) onPointPick(hit.point.clone(), hit.object, hit);
+    }
+    const hit = hits.find((h) => h.object.userData.ref);
+    if (hit && onPick) onPick(hit.object.userData.ref, hit.point.clone(), hit);
   });
 
   // hover: raycast at most once per frame, report the hit to onHover
@@ -189,6 +277,7 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
       clearContent();
       content = group;
       scene.add(group);
+      applyShading();
       applyOpacity();
       overlay.innerHTML = "";
       labels = (group.userData.labels || []).map((l) => {
@@ -366,6 +455,7 @@ export function boardScene(board, opts = {}) {
           g.computeVertexNormals();
           const m = new THREE.Mesh(g, solidMat(r, opts.stepColour || "model", f.ref === opts.focusRef ? opts.selected : null));
           m.userData.ref = f.ref === opts.focusRef ? r.id : f.ref;
+          m.userData.shadeBase = g;
           sub.add(m);
         }
         group.add(sub);
@@ -443,6 +533,45 @@ export function padRings(marks, map) {
 
 // ------------------------------------------------------------------ part models
 const ROLE_COLORS = ["#ea580c", "#f97316", "#c2410c", "#fb923c", "#9a3412"];
+function creaseGeometry(source, angleDeg) {
+  const p = source.attributes.position, ix = source.index;
+  if (!ix) return source;
+  const faceCount = ix.count / 3, normals = new Array(faceCount), around = new Map();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let f = 0; f < faceCount; f++) {
+    const ia = ix.getX(3 * f), ib = ix.getX(3 * f + 1), ic = ix.getX(3 * f + 2);
+    a.fromBufferAttribute(p, ia); b.fromBufferAttribute(p, ib); c.fromBufferAttribute(p, ic);
+    n.subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+    normals[f] = n.clone();
+    for (const v of [ia, ib, ic]) {
+      if (!around.has(v)) around.set(v, []);
+      around.get(v).push(f);
+    }
+  }
+  const cos = Math.cos(angleDeg * Math.PI / 180), outN = new Float32Array(ix.count * 3), sourceIndex = new Uint32Array(ix.count);
+  const expanded = Object.entries(source.attributes).filter(([name]) => name !== "normal").map(([name, attr]) => {
+    const array = new attr.array.constructor(ix.count * attr.itemSize);
+    return { name, attr, array };
+  });
+  const sum = new THREE.Vector3();
+  for (let f = 0; f < faceCount; f++) for (let corner = 0; corner < 3; corner++) {
+    const k = 3 * f + corner, v = ix.getX(k), face = normals[f];
+    sum.set(0, 0, 0);
+    for (const neighbor of around.get(v)) if (face.dot(normals[neighbor]) >= cos) sum.add(normals[neighbor]);
+    sum.normalize();
+    for (const { attr, array } of expanded) for (let j = 0; j < attr.itemSize; j++) {
+      array[k * attr.itemSize + j] = attr.array[v * attr.itemSize + j];
+    }
+    sourceIndex[k] = v;
+    outN[3 * k] = sum.x; outN[3 * k + 1] = sum.y; outN[3 * k + 2] = sum.z;
+  }
+  const g = new THREE.BufferGeometry();
+  for (const { name, attr, array } of expanded) g.setAttribute(name, new THREE.BufferAttribute(array, attr.itemSize, attr.normalized));
+  g.setAttribute("normal", new THREE.BufferAttribute(outN, 3));
+  g.setAttribute("sourceIndex", new THREE.BufferAttribute(sourceIndex, 1));
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  return g;
+}
 function solidMat(r, colour, selected, k = 0) {
   let c;
   if (r.hex) c = new THREE.Color(r.hex);                 // the solids table's colour (partmodels.js)
@@ -485,7 +614,7 @@ export function partScene(rows, { roles = {}, colour = "role", colours = {}, lay
     g.computeBoundingBox();
     all.union(g.boundingBox);
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial());
-    m.userData.ref = r.id; m.userData.row = r;
+    m.userData.ref = r.id; m.userData.row = r; m.userData.shadeBase = g;
     group.add(m);
     return m;
   });
@@ -761,7 +890,7 @@ export function airMeshGroup({ shell, cut }, zv = (z) => z) {
  *  arrows, in the results frame (x - cx, z * zScale, y - cy). opts: cx, cy,
  *  zScale, lo, hi (colour range), field. Marked noFit; hover through
  *  hitAirValue. */
-export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, hi = null, arrows = true, opacity = 0.9 } = {}) {
+export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, hi = null, arrows = true, opacity = 0.9, palette = "inferno" } = {}) {
   const a = parseAir(buffer);
   const { head, pos, vals, tris } = a;
   const n = head.nodes;
@@ -776,7 +905,7 @@ export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, h
   const colour = (l_, h_) => {
     const tl = head.T_in_C ?? l_;
     for (let i = 0; i < n; i++) {
-      paint(Math.min(Math.max((vals[i] - l_) / Math.max(h_ - l_, 1e-12), 0), 1), rgb, 0);
+      paint(Math.min(Math.max((vals[i] - l_) / Math.max(h_ - l_, 1e-12), 0), 1), rgb, 0, palette);
       C[4 * i] = rgb[0]; C[4 * i + 1] = rgb[1]; C[4 * i + 2] = rgb[2];
       const w = Math.min(Math.max((vals[i] - tl) / Math.max(h_ - tl, 1e-12), 0), 1);
       C[4 * i + 3] = fade ? 0.12 + 0.88 * Math.sqrt(w) : opacity;
@@ -796,7 +925,8 @@ export function airSliceGroup(buffer, { cx = 0, cy = 0, zScale = 1, lo = null, h
   const g = new THREE.Group();
   g.userData = { noFit: true, head, lo: l, hi: h };
   // recolour in place for a new colour range (the board's, when it changes)
-  g.userData.recolor = (l_, h_) => {
+  g.userData.recolor = (l_, h_, nextPalette = palette) => {
+    palette = nextPalette;
     colour(l_, h_);
     geo.attributes.color.needsUpdate = true;
     g.userData.lo = l_; g.userData.hi = h_;
@@ -1003,6 +1133,20 @@ function fmtT(t) { return t < 1 ? `${Math.round(t * 1000)} µm` : `${t.toFixed(2
 
 // ------------------------------------------------------------------ colour map
 const CMAP = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
+const TEMPERATURE_MAPS = {
+  inferno: CMAP,
+  viridis: [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]],
+  plasma: [[13, 8, 135], [126, 3, 168], [204, 71, 120], [248, 149, 64], [240, 249, 33]],
+  turbo: [[48, 18, 59], [50, 101, 220], [38, 188, 216], [129, 211, 79], [247, 190, 43], [225, 65, 41], [122, 4, 3]],
+  'blue-white-red': [[35, 75, 190], [105, 155, 230], [220, 230, 245], [255, 255, 255], [245, 215, 210], [220, 105, 95], [170, 25, 35]],
+};
+export const temperaturePalettes = Object.keys(TEMPERATURE_MAPS);
+export function temperatureColor(t, palette = "inferno") {
+  const stops = TEMPERATURE_MAPS[palette] || TEMPERATURE_MAPS.inferno;
+  t = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i, a = stops[i], b = stops[i + 1];
+  return [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * f);
+}
 // the heat-transfer coefficient map (Results > h): viridis, as the natural-convection deck
 const VIRIDIS = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
 export function viridis(t) {
@@ -1015,18 +1159,19 @@ function viridis3(t, out, o) {
   const c = viridis(t);
   for (let k = 0; k < 3; k++) out[o + k] = Math.pow(c[k] / 255, 2.2);
 }
-function cmap3(t, out, o) {
-  t = Math.max(0, Math.min(1, t)) * (CMAP.length - 1);
-  const i = Math.min(CMAP.length - 2, Math.floor(t)), f = t - i, a = CMAP[i], b = CMAP[i + 1];
+function cmap3(t, out, o, palette = "inferno") {
+  const stops = TEMPERATURE_MAPS[palette] || TEMPERATURE_MAPS.inferno;
+  t = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i, a = stops[i], b = stops[i + 1];
   // three.js vertex colours are linear; convert from sRGB so the map matches the 2D view
   for (let k = 0; k < 3; k++) out[o + k] = Math.pow((a[k] + (b[k] - a[k]) * f) / 255, 2.2);
 }
 
 // ------------------------------------------------------------------ results scene
 /** Boundary surface coloured by temperature, from the binary /api/view3d payload. */
-export function resultsScene(buffer, { zScale = 1, range = null } = {}) {
+export function resultsScene(buffer, { zScale = 1, range = null, palette = "inferno" } = {}) {
   const head0 = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, new DataView(buffer).getUint32(0, true))));
-  const paint = head0.field === "h" ? viridis3 : cmap3;
+  const paint = head0.field === "h" ? viridis3 : (t, out, o, p) => cmap3(t, out, o, p);
   const dv = new DataView(buffer);
   const hl = dv.getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, hl)));
@@ -1043,25 +1188,43 @@ export function resultsScene(buffer, { zScale = 1, range = null } = {}) {
   if (range && range.lo !== undefined && range.hi > range.lo) { lo = range.lo; hi = range.hi; }
   for (let i = 0; i < n; i++) {
     P[3 * i] = pos[3 * i] - cx; P[3 * i + 1] = pos[3 * i + 2] * zScale; P[3 * i + 2] = pos[3 * i + 1] - cy;
-    paint((T[i] - lo) / (hi - lo), C, 3 * i);
+    paint((T[i] - lo) / (hi - lo), C, 3 * i, palette);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(P, 3));
   g.setAttribute("color", new THREE.BufferAttribute(C, 3));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.computeVertexNormals();
-  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
+  // Keep the temperature map lit for shape definition; the Results viewer's
+  // balanced top and bottom fills keep the color variation modest.
+  const temperatureMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
+  const originalMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(g, temperatureMaterial);
   mesh.material.userData.fade = 1;
-  mesh.userData.hover = true;
+  mesh.userData.hover = true; mesh.userData.shadeBase = g;
   const group = new THREE.Group();
   group.add(mesh);
-  group.userData = { labels: [], head, T, cx, cy, zScale, lo, hi };
+  group.userData = {
+    labels: [], head, T, cx, cy, zScale, lo, hi, palette,
+    setOriginalRender: (enabled) => { mesh.material = enabled ? originalMaterial : temperatureMaterial; },
+  };
   // recolour in place for a new colour range (no reload, no rebuild)
-  group.userData.recolor = (l, h) => {
+  group.userData.recolor = (l, h, nextPalette = group.userData.palette) => {
     const c = g.attributes.color.array;
-    for (let i = 0; i < n; i++) paint((T[i] - l) / Math.max(h - l, 1e-12), c, 3 * i);
+    for (let i = 0; i < n; i++) paint((T[i] - l) / Math.max(h - l, 1e-12), c, 3 * i, nextPalette);
     g.attributes.color.needsUpdate = true;
+    if (mesh.geometry !== g) {
+      const shown = mesh.geometry, colors = shown.attributes.color?.array, source = shown.attributes.sourceIndex;
+      if (colors && source) {
+        for (let i = 0; i < source.count; i++) {
+          const j = source.getX(i) * 3;
+          colors[3 * i] = c[j]; colors[3 * i + 1] = c[j + 1]; colors[3 * i + 2] = c[j + 2];
+        }
+        shown.attributes.color.needsUpdate = true;
+      }
+    }
     group.userData.lo = l; group.userData.hi = h;
+    group.userData.palette = nextPalette;
   };
   return group;
 }
@@ -1072,5 +1235,7 @@ export function hitTemperature(group, hit) {
   const tri = new THREE.Triangle(new THREE.Vector3().fromBufferAttribute(p, f.a), new THREE.Vector3().fromBufferAttribute(p, f.b), new THREE.Vector3().fromBufferAttribute(p, f.c));
   const local = hit.object.worldToLocal(hit.point.clone());
   const w = tri.getBarycoord(local, new THREE.Vector3());
-  return w.x * T[f.a] + w.y * T[f.b] + w.z * T[f.c];
+  const ix = g.attributes.sourceIndex;
+  const a = ix ? ix.getX(f.a) : f.a, b = ix ? ix.getX(f.b) : f.b, c = ix ? ix.getX(f.c) : f.c;
+  return w.x * T[a] + w.y * T[b] + w.z * T[c];
 }

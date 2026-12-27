@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from .die import add_die
+from .die import add_die, add_substrate
 
 
 # ---------------------------------------------------------------- import + split
@@ -171,6 +171,22 @@ def load_shapes(gmsh, path: Path, split: dict | None = None, heal: float = 0.0, 
             if pcs:
                 rows.append(dict(id=f"s{i}c{c}", name=f"{name}: {colour_name(cols[c]['rgb'])} parts ({len(pcs)})",
                                  rgb=cols[c]["rgb"], vols=pcs, src_solid=i, split_colour=c))
-    if isinstance(split.get("die"), dict):
+    # `die` is the original single-die setting. `dies` is the multi-die
+    # form; accept both while old project files are migrated by the UI.
+    substrate = split.get("substrate")
+    if isinstance(substrate, dict):
+        rows = add_substrate(gmsh, rows, substrate)
+    dies = split.get("dies")
+    if isinstance(dies, list):
+        used = set()
+        for i, placement in enumerate(dies, 1):
+            if not isinstance(placement, dict):
+                continue
+            ident = str(placement.get("id") or f"die{i}")
+            if ident in used:
+                raise ValueError(f"duplicate die id {ident!r}")
+            used.add(ident)
+            rows = add_die(gmsh, rows, placement, ident=ident)
+    elif isinstance(split.get("die"), dict):
         rows = add_die(gmsh, rows, split["die"])
     return rows

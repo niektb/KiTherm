@@ -257,18 +257,19 @@ class VoxelCase:
                     T_min=self.T_min, T_max=self.T_max)
 
     def slice_view(self, axis="x", pos=None):
-        """Vertical section, as results.Case.slice_view: axis 'x' is the plane at
-        board y = pos, shown in (x, z); axis 'y' the plane at board x = pos, in (y, z)."""
+        """Vertical section: x is the plane at board y=pos; y is the plane at x=pos."""
         if axis == "x":
             val = self.cy - pos if pos is not None else 0.0
             j = int(np.clip(np.searchsorted(self.yf, val, side="right") - 1, 0, len(self.yf) - 2))
             sec = self.Tc[:, j, :]                            # [nz, nx]
             h0, h1 = self.xf[:-1] + self.cx, self.xf[1:] + self.cx
-        else:
+        elif axis == "y":
             val = (pos - self.cx) if pos is not None else 0.0
             i = int(np.clip(np.searchsorted(self.xf, val, side="right") - 1, 0, len(self.xf) - 2))
             sec = self.Tc[:, :, i]                            # [nz, ny]
             h0, h1 = self.cy - self.yf[1:], self.cy - self.yf[:-1]
+        else:
+            raise ValueError(f"unknown cross-section axis {axis!r}")
         kk, hh = np.nonzero(np.isfinite(sec))
         a, b = h0[hh], h1[hh]
         z0, z1 = self.zf[kk], self.zf[kk + 1]

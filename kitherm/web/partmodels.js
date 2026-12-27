@@ -6,6 +6,9 @@ const ROLE_LABEL = { source: "makes heat", conductor: "carries heat", ignore: "l
 S.pmBlobs = {};          // cache name -> {rows: [{id, pos, idx}], bbox}
 S.pmInfo = {};           // ref -> last part_info answer
 S.pmView = "part"; S.pmColour = "role";
+const pmDieEditTimers = {};
+const pmDiePending = {};
+const pmDieRequest = {};
 
 // ---- solid colours: one per group of the solids table, the same in the
 // table's swatch and in 3D. "role": a distinct colour per group, in table
@@ -52,12 +55,12 @@ function pmSync(s) {               // the source's power = sum over its heat-mak
 }
 
 // ---- data from the server
-async function pmLoad(ref, { file, split } = {}) {
+async function pmLoad(ref, { file, split, remember = true } = {}) {
   const s = pmSources().find((x) => x.ref === ref);
   const bm = s?.body_model || {};
   const q = { project: S.path, ref, file: file ?? bm.file ?? "", split: JSON.stringify(split ?? bm.split ?? {}) };
   const info = await api("part_info", undefined, q);
-  S.pmInfo[ref] = info;
+  if (remember) S.pmInfo[ref] = info;
   if (info.ok && !S.pmBlobs[info.cache]) S.pmBlobs[info.cache] = await pmBlob(info.cache);
   return info;
 }
@@ -221,6 +224,7 @@ async function pmRenderPart() {
   const acc = $("#pmAccept"); if (acc) acc.onclick = () => { pmMerge(s, info); changed(); renderStep9(); };
   pmRenderPads(s, info);
   pmRenderSplit(s, info);
+  pmRenderSubstrate(s, info);
   pmRenderDie(s, info);
   pmRenderTable(s, info);
   pmDraw(true);
@@ -245,7 +249,7 @@ function pmRenderPads(s, info) {
 function pmRenderSplit(s, info) {
   const blocks = Object.entries(info.solids || {}).filter(([, c]) => c.length > 1);
   const split = s.body_model.split || {};
-  const splitIds = Object.keys(split).filter((k) => k !== "die");      // "die": the added die, not a colour split
+  const splitIds = Object.keys(split).filter((k) => !["die", "dies", "substrate"].includes(k));      // virtual geometry is not a colour split
   if (!blocks.length && !splitIds.length) { $("#pmSplit").innerHTML = ""; return; }
   // solids already split are not in info.solids; show their chosen colours so they can be un-split
   const name = (i) => info.rows.find((r) => String(r.src_solid) === String(i))?.name || `solid ${i}`;
@@ -270,82 +274,302 @@ function pmRenderSplit(s, info) {
     pmRenderPart();
   }));
 }
-// ---- a die inside the package (parts3d.add_die): split.die = {host, w, l, t, attach_t, on, z, dx, dy}
+function pmRenderSubstrate(s, info) {
+  const bm = s.body_model, d = (bm.split || {}).substrate;
+  const row = info.rows.find((r) => r.added === "substrate");
+  const hostRow = row && info.rows.find((r) => r.id === row.host);
+  const hostBottom = hostRow?.bbox?.[2] ?? 0;
+  const autoBottom = !!d?.to_bottom;
+  const num = (k, v, ph, step = "0.01") => `<input type="number" step="${step}" min="0" data-substrate="${k}" value="${v ?? ""}" placeholder="${ph}">`;
+  let h = `<h3>Shared substrate</h3><div class="vform"><span class="vl">Model</span><span class="vc">${d && row
+    ? `<button id="pmSubRemove">Remove substrate</button> <span class="hint">${fmt(row.size[0], 2)} × ${fmt(row.size[1], 2)} × ${fmt(row.size[2], 3)} mm inside ${esc(row.host)}</span>`
+    : `<button id="pmSubAdd">Add shared substrate</button> <span class="hint">One layer shared under all dies; material and conductivity are set in the solids table.</span>`}</span>`;
+  if (d && row) {
+    h += fr("Width", num("w", d.w, fmt(row.size[0], 3)) + " mm") +
+      fr("Length", num("l", d.l, fmt(row.size[1], 3)) + " mm") +
+      `<span class="vl">Extend to bottom</span><span class="vc"><label class="chk"><input type="checkbox" data-substrate="to_bottom" ${autoBottom ? "checked" : ""}>Extend substrate to host body's bottom</label></span>` +
+      (autoBottom
+        ? fr("Top above host bottom", num("top_z", d.top_z ?? row.size[2], fmt(row.size[2], 3)) + " mm")
+        : fr("Thickness", num("t", d.t, fmt(row.size[2], 3)) + " mm") +
+          fr("Height", num("z", d.z, "0.1") + " mm above package body's bottom")) +
+      `<span class="vl">Centre offset</span><span class="vc"><label>x ${num("dx", d.dx, "0")}</label> <label>y ${num("dy", d.dy, "0")}</label> mm</span>`;
+  }
+  h += `</div>`;
+  if (S.pmDieErr) h += `<p class="hint warnc">${esc(S.pmDieErr)}</p>`;
+  $("#pmSubstrate").innerHTML = h;
+  const add = $("#pmSubAdd"); if (add) add.onclick = () => pmSetSubstrate(s, { t: 0.2 });
+  const remove = $("#pmSubRemove"); if (remove) remove.onclick = () => pmSetSubstrate(s, null);
+  $$("#pmSubstrate [data-substrate]").forEach((inp) => (inp.onchange = () => {
+    const nd = { ...d }, k = inp.dataset.substrate;
+    if (k === "to_bottom") {
+      if (inp.checked) {
+        const top = row.bbox?.[5] ?? (hostBottom + row.size[2]);
+        nd.to_bottom = true;
+        nd.top_z = top - hostBottom;
+        delete nd.z; delete nd.t;
+      } else {
+        const top = row.bbox?.[5] ?? (hostBottom + row.size[2]);
+        nd.to_bottom = false;
+        nd.t = row.size[2];
+        nd.z = top - hostBottom - nd.t;
+        delete nd.top_z;
+      }
+      pmSetSubstrate(s, nd);
+      return;
+    }
+    if (inp.value === "") delete nd[k]; else nd[k] = parseFloat(inp.value);
+    pmSetSubstrate(s, nd);
+  }));
+}
+async function pmSetSubstrate(s, nd) {
+  const bm = s.body_model, sp = JSON.parse(JSON.stringify(bm.split || {}));
+  const previous = S.pmInfo[s.ref]?.rows || [];
+  const old = (bm.solids || []).find((r) => r.id === "substrate");
+  if (nd) sp.substrate = nd; else delete sp.substrate;
+  const setSupport = (d) => d.on === "tab" ? d : { ...d,
+    on: nd ? ((!d.on || d.on === "pad" || d.on === "substrate") ? "substrate" : d.on)
+      : (d.on === "substrate" ? "pad" : d.on) };
+  if (Array.isArray(sp.dies)) sp.dies = sp.dies.map(setSupport);
+  else if (sp.die) sp.die = setSupport(sp.die);
+  pmBusy(nd ? "Placing the substrate…" : "Removing the substrate…");
+  let inf;
+  try { inf = await pmLoad(s.ref, { split: sp }); } catch (e) { S.pmDieErr = e.message; pmRenderPart(); return; }
+  S.pmDieErr = null;
+  if (!inf.ok) { pmRenderPart(); return; }
+  pmMerge(s, inf);
+  const sub = bm.solids.find((r) => r.id === "substrate");
+  if (sub && !old) { sub.role = "conductor"; sub.material = "FR4"; sub.k = S.data.materials.FR4 || 0.3; }
+  if (!nd && previous.some((r) => r.added === "substrate")) {
+    const hostId = previous.find((r) => r.added === "substrate").host;
+    const host = bm.solids.find((r) => r.id === hostId), sg = inf.suggest[hostId];
+    if (host && sg) { host.role = sg.role; host.material = sg.material || ""; host.k = S.data.materials[sg.material] || host.k; }
+  }
+  pmSync(s); changed(); pmRenderPart();
+}
+
+// ---- virtual dies inside a package. New projects use split.dies; split.die
+// remains readable so existing one-die projects continue to work.
+function pmDies(bm) {
+  const sp = bm.split || {};
+  return Array.isArray(sp.dies) ? sp.dies : (sp.die ? [{ id: "die", ...sp.die }] : []);
+}
 function pmRenderDie(s, info) {
-  const bm = s.body_model, d = (bm.split || {}).die;
-  const die = info.rows.find((r) => r.added === "die"), att = info.rows.find((r) => r.added === "attach");
+  const bm = s.body_model, dies = pmDies(bm);
+  if (!dies.some((d) => d.id === S.pmDieSelected)) S.pmDieSelected = dies[0]?.id || "";
+  const d = dies.find((x) => x.id === S.pmDieSelected);
+  const die = d && info.rows.find((r) => r.added === "die" && r.die_id === d.id);
+  const att = d && info.rows.find((r) => r.added === "attach" && r.die_id === d.id);
+  const attachSolid = d && bm.solids.find((r) => r.id === `${d.id}_attach`);
+  const hasSubstrate = info.rows.some((r) => r.added === "substrate");
   const hosts = info.rows.filter((r) => !r.added).sort((a, b) => b.volume - a.volume);
   const num = (k, v, ph, step = "0.01") => `<input type="number" step="${step}" min="0" data-die="${k}" value="${v ?? ""}" placeholder="${ph ?? "auto"}">`;
-  let h = `<h3>Die inside</h3><p class="hint">KiCad's 3D models have no die, so the heat is spread through the whole package body (an effective k). A die puts the heat where it is made: a silicon block on a die attach, cut out of the package body, which then becomes moulding (0.8 W/mK). Take the die size from the datasheet if it gives it; otherwise the default (about 45 % × 40 % of the body) is an estimate.</p>
-<div class="vform"><span class="vl">Die</span><span class="vc"><label class="chk"><input type="checkbox" id="pmDieOn" ${d ? "checked" : ""}> add a die inside the package</label></span>`;
+  let h = `<h3>Dies inside</h3><p class="hint">Add each die as a silicon block on its own die attach, cut out of the package body. Set each die's power and material in the solids table. Unspecified sizes use an estimate from the package or host.</p>
+<div class="vform"><span class="vl">Dies</span><span class="vc"><select id="pmDiePick">${dies.map((x, i) => `<option value="${esc(x.id)}" ${x.id === d?.id ? "selected" : ""}>${esc(x.name || `Die ${i + 1}`)}</option>`).join("")}</select> <button id="pmDieAdd">Add die</button> ${d ? `<button id="pmDieRemove">Remove selected</button>` : ""}</span>`;
   if (d && die) {
     const asz = att ? (att.bbox[5] - att.bbox[2]) : 0;
-    const arow = (bm.solids || []).find((r) => r.id === "die_attach");
+    const arow = (bm.solids || []).find((r) => r.id === `${d.id}_attach`);
     h += fr("Inside", `<select data-die="host">${hosts.map((r) => `<option value="${esc(r.id)}" ${r.id === die.host ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>`) +
       fr("Width", num("w", d.w, fmt(die.size[0], 3)) + " mm") + fr("Length", num("l", d.l, fmt(die.size[1], 3)) + " mm") +
       fr("Thickness", num("t", d.t, fmt(die.size[2], 3)) + " mm") +
-      fr("Sits on", `<select data-die="on"><option value="pad" ${!d.on || d.on === "pad" ? "selected" : ""}>the exposed pad / paddle under it (auto)</option><option value="height" ${d.on === "height" ? "selected" : ""}>a height above the body's bottom</option><option value="tab" ${d.on === "tab" ? "selected" : ""}>the side of a tab standing up (TO-220, TO-247…)</option></select>`) +
+      fr("Sits on", `<select data-die="on">${hasSubstrate ? `<option value="substrate" ${d.on === "substrate" ? "selected" : ""}>the shared substrate</option>` : `<option value="pad" ${!d.on || d.on === "pad" ? "selected" : ""}>the exposed pad / paddle under it (auto)</option>`}<option value="height" ${d.on === "height" ? "selected" : ""}>a height above the body's bottom</option><option value="tab" ${d.on === "tab" ? "selected" : ""}>the side of a tab standing up (TO-220, TO-247…)</option></select>`) +
       (d.on === "height" ? fr("Height", num("z", d.z, "0.1") + " mm above the body's bottom") : "") +
-      (arow ? fr("Die attach", `<select id="pmDieAttMat">${pmMatOptions(arow.material)}</select>`) : "") +
       fr("Attach thickness", num("attach_t", d.attach_t !== undefined ? +(d.attach_t * 1000).toFixed(1) : "", "25", "1") + " µm") +
+      fr("Attach material", `<select data-die="attach_mat">${pmMatOptions(d.attach_mat || (d.flip_chip ? "Flip-chip bumps + underfill (effective)" : attachSolid?.material || "Silver epoxy"))}</select>`) +
       (d.on === "tab" ? `<span class="vl">Centre offset</span><span class="vc"><label>along the tab ${num("dx", d.dx, "0")}</label><label>up ${num("dy", d.dy, "0")}</label> mm</span>`
         : `<span class="vl">Centre offset</span><span class="vc"><label>x ${num("dx", d.dx, "0")}</label><label>y ${num("dy", d.dy, "0")}</label> mm</span>`);
-    if (d.on === "tab") h += `</div><p class="hint">On a tab standing up, the width runs along the tab, the length up it and the thickness into the moulding in front of it. The tab must be its own solid: split its colour off the body first.</p><div class="vform">`;
-    h += `</div><p class="hint">Placed ${esc(die.place)}: ${fmt(die.size[0], 2)} × ${fmt(die.size[1], 2)} × ${fmt(die.size[2], 3)} mm on ${fmt(asz * 1000, 0)} µm of attach. The die and its attach are the rows <i>die (added)</i> and <i>die attach (added)</i> in the table below (material, k, power).</p>`;
+    const regions = Array.isArray(d.regions) ? d.regions : [];
+    h += `</div><h4>Heat regions</h4><p class="hint">Optional silicon zones with independent power in the solids table. Coordinates start at the die's lower x/y/z corner. Regions must fit inside the die and cannot overlap.</p>`;
+    if (regions.length) h += `<div class="vform">${regions.map((r, i) => `<span class="vl">${esc(r.name || `Region ${i + 1}`)}</span><span class="vc">` +
+      [`x:${r.x ?? 0}`, `y:${r.y ?? 0}`, `z:${r.z ?? 0}`, `w:${r.w ?? 0.1}`, `l:${r.l ?? 0.1}`, `t:${r.t ?? 0.05}`].map((v) => {
+        const [k, val] = v.split(":");
+        return `<label>${k} <input type="number" min="0" step="0.01" data-region="${esc(r.id)}" data-field="${k}" value="${val}"></label>`;
+      }).join(" ") + ` <button data-region-remove="${esc(r.id)}">Remove</button></span>`).join("")}</div>`;
+    h += `<button id="pmRegionAdd">Add heat region</button>`;
+    if (d.on === "tab") h += `<p class="hint">On a tab standing up, the width runs along the tab, the length up it and the thickness into the moulding in front of it. The tab must be its own solid: split its colour off the body first.</p>`;
+    h += `<p class="hint">Placed ${esc(die.place)}: ${fmt(die.size[0], 2)} × ${fmt(die.size[1], 2)} × ${fmt(die.size[2], 3)} mm on ${fmt(asz * 1000, 0)} µm of attach. Configure the die and each heat region in the solids table.</p>`;
   } else h += `</div>`;
   if (S.pmDieErr) h += `<p class="hint warnc">${esc(S.pmDieErr)}</p>`;
   $("#pmDie").innerHTML = h;
-  $("#pmDieOn").onchange = (e) => pmSetDie(s, e.target.checked ? {} : null);
-  $$("#pmDie [data-die]").forEach((inp) => (inp.onchange = () => {
-    const nd = { ...(bm.split || {}).die }, k = inp.dataset.die;
+  $("#pmDiePick").onchange = (e) => { S.pmDieSelected = e.target.value; pmRenderDie(s, info); };
+  $("#pmDieAdd").onclick = () => {
+    let n = 1; while (dies.some((x) => x.id === `die${n}`)) n++;
+    const id = `die${n}`;
+    const host = info.rows.filter((r) => !r.added).sort((a, b) => b.volume - a.volume)[0];
+    const span = host ? host.bbox[3] - host.bbox[0] : 0;
+    const dnew = { id, name: `Die ${n}`, ...(info.rows.some((r) => r.added === "substrate") ? { on: "substrate" } : {}) };
+    // A useful default for the common two-die package: place a pair side by
+    // side with a small gap. Further dies keep the default centre and can be
+    // positioned with the x/y offsets below.
+    if (dies.length === 0 && span > 0) { dnew.w = +(span * 0.35).toFixed(3); dnew.dx = 0; }
+    if (dies.length === 1 && span > 0) {
+      const first = { ...dies[0], w: +(span * 0.35).toFixed(3), dx: -(span * 0.30) };
+      pmSetDies(s, [first, { ...dnew, host: first.host, w: first.w, dx: +(span * 0.30).toFixed(3) }]);
+      S.pmDieSelected = id;
+      return;
+    }
+    S.pmDieSelected = id;
+    pmSetDies(s, [...dies, dnew]);
+  };
+  const rm = $("#pmDieRemove");
+  if (rm) rm.onclick = () => { S.pmDieSelected = dies.find((x) => x.id !== d.id)?.id || ""; pmSetDies(s, dies.filter((x) => x.id !== d.id)); };
+  const addRegion = $("#pmRegionAdd");
+  if (addRegion) addRegion.onclick = () => {
+    const next = [...(d.regions || [])];
+    let n = 1; while (next.some((r) => r.id === `region${n}`)) n++;
+    next.push({ id: `region${n}`, name: `Region ${n}`, x: 0, y: 0, z: 0,
+      w: +(die.size[0] * 0.25).toFixed(3), l: +(die.size[1] * 0.25).toFixed(3), t: +die.size[2].toFixed(3) });
+    pmSetDies(s, dies.map((x) => x.id === d.id ? { ...x, regions: next } : x));
+  };
+  $$("#pmDie [data-region]").forEach((inp) => {
+    const commit = () => {
+      const base = pmDiePending[s.ref] || pmDies(s.body_model);
+      const current = base.find((x) => x.id === d.id) || d;
+      const regions = (current.regions || []).map((r) => r.id === inp.dataset.region
+        ? { ...r, [inp.dataset.field]: parseFloat(inp.value) || 0 } : r);
+      pmSetDies(s, base.map((x) => x.id === d.id ? { ...x, regions } : x));
+    };
+    inp.onchange = commit;
+  });
+  $$("#pmDie [data-region-remove]").forEach((btn) => btn.onclick = () => {
+    const base = pmDiePending[s.ref] || pmDies(s.body_model), current = base.find((x) => x.id === d.id) || d;
+    pmSetDies(s, base.map((x) => x.id === d.id ? { ...x, regions: (x.regions || []).filter((r) => r.id !== btn.dataset.regionRemove) } : x));
+  });
+  $$("#pmDie [data-die]").forEach((inp) => {
+    const applyEdit = (debounce = false) => {
+    const k = inp.dataset.die;
+    // The rendered `dies` snapshot can be stale while an earlier rebuild is
+    // still running. Continue from the newest pending/requested placement so
+    // edits to separate fields accumulate instead of replacing one another.
+    const base = pmDiePending[s.ref] || pmDies(s.body_model);
+    const nd = { ...(base.find((x) => x.id === d.id) || d) };
     const keep = (o, ks) => Object.fromEntries(Object.entries(o).filter(([q]) => !ks.includes(q)));
     let out;
     if (k === "host") out = { ...keep(nd, ["w", "l", "t", "dx", "dy"]), host: inp.value };   // sizes follow the new host
     else if (k === "on") out = { ...keep(nd, ["w", "l", "t", "dx", "dy"]), on: inp.value };   // sizes and offsets mean other things per placement
+    else if (k === "attach_mat") {
+      out = { ...nd, attach_mat: inp.value };
+      delete out.flip_chip;
+    }
     else if (inp.value === "") out = keep(nd, [k]);
     else out = { ...nd, [k]: k === "attach_t" ? parseFloat(inp.value) / 1000 : parseFloat(inp.value) };
-    pmSetDie(s, out);
-  }));
-  const am = $("#pmDieAttMat");
-  if (am) am.onchange = () => {
-    const r = bm.solids.find((x) => x.id === "die_attach");
-    if (!r || !am.value) return;
-    r.material = am.value; r.k = S.data.materials[am.value]; changed(); pmRenderTable(s, info);
-  };
+    const placements = base.map((x) => x.id === d.id ? out : x);
+    if (!debounce) {
+      clearTimeout(pmDieEditTimers[s.ref]);
+      delete pmDieEditTimers[s.ref];
+      delete pmDiePending[s.ref];
+      pmSetDies(s, placements);
+      return;
+    }
+    pmDiePending[s.ref] = placements;
+    clearTimeout(pmDieEditTimers[s.ref]);
+    // Width, length and thickness are often edited together. Wait for the
+    // short run of edits to settle so the expensive CAD rebuild happens once.
+    pmDieEditTimers[s.ref] = setTimeout(() => {
+      const latest = pmDiePending[s.ref];
+      delete pmDiePending[s.ref];
+      delete pmDieEditTimers[s.ref];
+      if (latest) pmSetDies(s, latest);
+    }, 450);
+    };
+    const isNumeric = ["w", "l", "t", "dx", "dy", "z", "attach_t"].includes(inp.dataset.die);
+    inp.onchange = () => {
+      // Numeric edits are captured by input and share one quiet timer across
+      // fields. Other controls still commit immediately on change.
+      if (!isNumeric) applyEdit(false);
+    };
+    if (isNumeric) {
+      inp.oninput = () => applyEdit(true);
+    }
+  });
 }
-// add, change or take away (nd null) the die. The die takes the heat of the
-// solid it is cut from, which becomes moulding; without the die that solid
-// gets its suggestion (and the heat) back.
-async function pmSetDie(s, nd) {
-  const bm = s.body_model, had = !!(bm.split || {}).die;
+// Rebuild all virtual dies as one operation so each die retains independent
+// placement, material and power. New die power is shared equally across the
+// generated die solids; users can then tune each value in the solids table.
+async function pmSetDies(s, placements) {
+  const bm = s.body_model;
+  const request = (pmDieRequest[s.ref] || 0) + 1;
+  pmDieRequest[s.ref] = request;
   const sp = JSON.parse(JSON.stringify(bm.split || {}));
-  const rest = Object.fromEntries(Object.entries(sp).filter(([q]) => q !== "die"));
-  const next = nd ? { ...rest, die: nd } : rest;
+  delete sp.die;
+  if (placements.length) sp.dies = placements; else delete sp.dies;
+  // Publish the requested placement before the expensive inspect starts. A
+  // concurrent Part models / 3D refresh must use these values, not the last
+  // completed placement, or it can launch an old-geometry load that wins the
+  // race and makes the controls appear to revert.
+  bm.split = sp;
+  changed();
   const before = Object.fromEntries((bm.solids || []).map((r) => [r.id, { ...r }]));
-  const oldHost = (S.pmInfo[s.ref]?.rows || []).find((r) => r.added === "die")?.host;
-  pmBusy(nd ? "Placing the die…" : "Taking the die out…");
+  const previous = S.pmInfo[s.ref]?.rows || [];
+  const diePowerBefore = previous.filter((x) => x.added === "die").reduce((a, x) => a + +(before[x.id]?.power || 0), 0);
+  const totalBefore = pmTotal(bm) || +s.power || 1;
+  pmBusy("Updating die placement…");
   let inf;
-  try { inf = await pmLoad(s.ref, { split: next }); } catch (e) { S.pmDieErr = e.message; pmRenderPart(); return; }
+  try { inf = await pmLoad(s.ref, { split: sp, remember: false }); }
+  catch (e) {
+    if (pmDieRequest[s.ref] !== request) return;
+    S.pmDieErr = e.message; pmRenderPart(); return;
+  }
+  if (pmDieRequest[s.ref] !== request) return;
+  S.pmInfo[s.ref] = inf;
   S.pmDieErr = null;
   if (!inf.ok) { pmRenderPart(); return; }
   pmMerge(s, inf);
   const rows = bm.solids, get = (id) => rows.find((r) => r.id === id);
   const take = (r, sg) => { if (r && sg) { r.role = sg.role; r.material = sg.material || ""; if (sg.material) r.k = S.data.materials[sg.material]; } };
-  if (nd && !had) {
-    const die = inf.rows.find((r) => r.added === "die"), host = get(die?.host), dr = get("die");
-    const p = (before[die?.host]?.role === "source" ? +before[die.host].power : 0) || pmPartPower(s);
-    take(host, inf.suggest[die?.host]); if (host) host.power = 0;
-    take(dr, inf.suggest.die); if (dr) dr.power = +p.toFixed(4);
-    take(get("die_attach"), inf.suggest.die_attach);
-  } else if (nd && had) {
-    const host = inf.rows.find((r) => r.added === "die")?.host;
-    if (host && oldHost && host !== oldHost) {        // moved to another solid: that one becomes moulding, the old one gets its suggestion
-      take(get(oldHost), inf.suggest[oldHost]); if (get(oldHost)?.role === "source") get(oldHost).power = 0;
-      take(get(host), inf.suggest[host]); get(host).power = 0;
+  const liveIds = new Set(placements.map((x) => x.id));
+  const liveRegionIds = new Set(inf.rows.filter((x) => x.added === "die_region").map((x) => x.id));
+  for (const oldRegion of previous.filter((x) => x.added === "die_region" && !liveRegionIds.has(x.id))) {
+    const p = +(before[oldRegion.id]?.power || 0), dieRow = get(oldRegion.die_id);
+    if (dieRow?.role === "source") dieRow.power = +((+dieRow.power || 0) + p).toFixed(4);
+    else {
+      const host = get(oldRegion.host);
+      if (host?.role === "source") host.power = +((+host.power || 0) + p).toFixed(4);
     }
-  } else if (!nd && had) {
-    const host = get(oldHost), p = +(before.die?.power || 0);
-    if (host) { take(host, inf.suggest[host.id]); host.power = host.role === "source" ? +(p || pmPartPower(s)).toFixed(4) : 0; }
+  }
+  // A new region starts at zero. If pmMerge had to redistribute a previously
+  // unassigned part load, return the region's share to its parent die.
+  for (const region of inf.rows.filter((x) => x.added === "die_region" && !before[x.id])) {
+    const rr = get(region.id), parent = get(region.die_id);
+    if (rr && parent?.role === "source") {
+      parent.power = +((+parent.power || 0) + (+rr.power || 0)).toFixed(4);
+      rr.power = 0;
+      rr.role = "source"; rr.material = "Silicon"; rr.k = S.data.materials.Silicon || 149;
+    }
+  }
+  for (const oldDie of previous.filter((x) => x.added === "die" && !liveIds.has(x.die_id || x.id))) {
+    const host = get(oldDie.host), p = +(before[oldDie.id]?.power || 0);
+    take(host, inf.suggest[oldDie.host]);
+    if (host) host.power = host.role === "source" ? +((+host.power || 0) + p).toFixed(4) : 0;
+  }
+  let addedDie = false;
+  for (const r of inf.rows.filter((x) => x.added === "die")) {
+    const old = before[r.id], host = get(r.host), dr = get(r.id);
+    if (!old) {
+      addedDie = true;
+      const prevDies = previous.filter((x) => x.added === "die");
+      const prevPower = prevDies.reduce((a, x) => a + +(before[x.id]?.power || 0), 0);
+      const p = (before[r.host]?.role === "source" ? +before[r.host].power : 0) ||
+        (prevDies.length ? prevPower / Math.max(1, placements.length) : pmPartPower(s) / Math.max(1, placements.length));
+      take(host, inf.suggest[r.host]); if (host) host.power = 0;
+      take(dr, inf.suggest[r.id]); if (dr) { dr.role = "source"; dr.material = "Silicon"; dr.k = S.data.materials.Silicon || 149; dr.power = +p.toFixed(4); }
+      take(get(`${r.id}_attach`), inf.suggest[`${r.id}_attach`]);
+    } else if (r.host !== previous.find((x) => x.id === r.id)?.host) {
+      take(host, inf.suggest[r.host]); if (host) host.power = 0;
+    }
+  }
+  if (addedDie) {
+    const dieRows = inf.rows.filter((x) => x.added === "die").map((x) => get(x.id)).filter(Boolean);
+    const pool = diePowerBefore || totalBefore;
+    dieRows.forEach((r) => { r.role = "source"; r.material = "Silicon"; r.k = S.data.materials.Silicon || 149; r.power = +(pool / dieRows.length).toFixed(4); });
+  }
+  for (const p of placements) {
+    const ar = get(`${p.id}_attach`);
+    const material = p.attach_mat || (p.flip_chip ? "Flip-chip bumps + underfill (effective)" : "");
+    if (ar && material) {
+      ar.role = "conductor";
+      ar.material = material;
+      ar.k = S.data.materials[material] ?? ar.k;
+    }
   }
   pmSync(s); changed();
   pmRenderPart();

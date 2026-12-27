@@ -36,9 +36,21 @@ MATERIALS = {
     "Silver epoxy": 11.0,
     "Die-attach epoxy (standard)": 1.1,      # AN-1520's die attach; non-conductive epoxies 0.3 ... 1.5
     "Die-attach film (DAF)": 0.3,
+    # Homogenized flip-chip bump + underfill layer; literature examples vary
+    # with bump density (roughly 1.4–2.6 W/mK), so this is an editable default.
+    "Flip-chip bumps + underfill (effective)": 2.0,
     "Silver sinter": 200.0,
     "SAC305 solder": 58.0,
     "SnPb solder": 50.0,
+    # Interface materials are also offered as explicit STEP solids (e.g. a
+    # pad modelled between a package and a passive heatsink).
+    "Solder mask": 0.25,
+    "Thermal grease": 3.0,
+    "Gap pad": 3.0,
+    "Phase-change pad": 5.0,
+    "Graphite sheet": 5.0,
+    "Kapton film": 0.12,
+    "Air gap": 0.026,
     "Thermal interface pad": 3.0,
     "Mold compound (package)": 0.8,
     "Mold compound, high-thermal": 3.0,
@@ -57,7 +69,10 @@ MATERIAL_GROUPS = {
                            "High-conductivity Cu leadframe (C151 / C18150)", "Alloy 42 leadframe (Fe-Ni)",
                            "Gold bond wire", "Aluminium bond wire"],
     "Solders, attach & interface": ["SAC305 solder", "SnPb solder", "Silver sinter", "Silver epoxy",
-                                    "Die-attach epoxy (standard)", "Die-attach film (DAF)", "Thermal interface pad"],
+                                    "Die-attach epoxy (standard)", "Die-attach film (DAF)",
+                                    "Flip-chip bumps + underfill (effective)", "Thermal interface pad",
+                                    "Solder mask", "Thermal grease", "Gap pad", "Phase-change pad",
+                                    "Graphite sheet", "Kapton film", "Air gap"],
     "Package & passive bodies": ["IC package body (effective)", "Mold compound (package)", "Mold compound, high-thermal",
                                  "Ceramic capacitor body", "Ferrite (inductor body)",
                                  "Moulded inductor body (effective)"],
@@ -458,7 +473,9 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
             return [f"cannot read board: {e}"]
     refs = {f.ref for f in board.footprints}
     if not project.get("sources"):
-        errs.append("No heat sources: pick at least one component and give it a power.")
+        errs.append("No heat sources or passive parts: pick a component and give at least one source positive power.")
+    elif not any(source_power(s) > 0 for s in project.get("sources", [])):
+        errs.append("No heat is being generated: give at least one heat source positive power.")
     seen = set()
     for s in project.get("sources", []):
         if s["ref"] not in refs:
@@ -468,6 +485,9 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
         seen.add(s["ref"])
         b = s["body"]
         bm = step_model(s)
+        if float(s.get("power") or 0) <= 0 and not bm:
+            errs.append(f"{s['ref']}: a zero-power part needs a STEP model (Part models step).")
+            continue
         if bm:
             kept = [r for r in bm["solids"] if r.get("role") in ("source", "conductor")]
             if not kept:
@@ -475,7 +495,8 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
             for r in kept:
                 if float(r.get("k") or 0) <= 0:
                     errs.append(f"{s['ref']}: solid '{r.get('name', r['id'])}' needs a conductivity > 0.")
-            if not any(r.get("role") == "source" and float(r.get("power") or 0) > 0 for r in bm["solids"]):
+            if (float(s.get("power") or 0) > 0 and
+                    not any(r.get("role") == "source" and float(r.get("power") or 0) > 0 for r in bm["solids"])):
                 errs.append(f"{s['ref']}: no solid of its 3D model generates heat; set a power on at least one (Part models step).")
             if s["attach"]["t"] > 0 and s["attach"]["k"] <= 0:
                 errs.append(f"{s['ref']}: solder conductivity must be > 0.")

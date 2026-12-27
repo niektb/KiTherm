@@ -140,8 +140,8 @@
     <!-- 3 PART MODELS (internal step 9) -->
     <section class="step" data-step="9">
       <h2>3 · Part models — real 3D bodies for the parts that matter</h2>
-      <p class="hint">By default a heat source is a box. Here you can use the part's own STEP model instead, solid by solid: say which solids make the heat (the winding of an inductor, the body of an IC), which only carry it (leads, terminals, core, moulding) and which to leave out. Each part sits on solder under its pads. Pick a part on the left, set it up, then go to the next one.</p>
-      <div class="box pmparts"><h3>Heat sources</h3><div class="pmlist" id="pmList"></div></div>
+      <p class="hint">By default a heat source is a box. Use a footprint STEP model for detailed solids, or add a passive part at 0 W to include a heatsink without generating heat. Set its solids to carries heat and assign their materials. At least one other part must generate heat. Each part sits on solder under its pads. Pick a part on the left, set it up, then go to the next one.</p>
+      <div class="box pmparts"><h3>Thermal parts</h3><div class="pmlist" id="pmList"></div></div>
       <div id="pmMain">
         <div class="two">
           <div class="col">
@@ -168,6 +168,7 @@
                 </div>
                 <div id="pmPads"></div>
                 <p class="hint">Solder is placed under the footprint's pads only; the model is lifted by its thickness. Solids that touch nothing (an air gap in the model) are left out when meshing and reported. Element size <i>auto</i> = the larger of the fine size and the part's size / 40.</p>
+                <div id="pmSubstrate" class="pmdie"></div>
                 <div id="pmDie" class="pmdie"></div>
               </div>
             </div>
@@ -515,17 +516,22 @@
           <div class="box viewbox">
             <div class="row tight">
               <h3>Temperature</h3>
-              <div class="seg" id="viewSeg"><button data-view="top" class="on">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d">3D</button><button data-view="h" id="viewH" title="the heat-transfer coefficient h each surface got (natural convection: from its own temperature)">h map</button></div>
+              <div class="seg" id="viewSeg"><button data-view="top">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d" class="on">3D</button><button data-view="h" id="viewH" title="the heat-transfer coefficient h each surface got (natural convection: from its own temperature)">h map</button></div>
               <span id="sliceCtl" class="hidden row tight">
                 <label>through <select id="sliceSrc"></select></label>
                 <div class="seg" id="sliceAx"><button data-ax="x" class="on">along x</button><button data-ax="y">along y</button></div>
-                <label>z × <input type="number" id="zScale" value="0" step="1" style="width:4em" title="0 = automatic"></label>
+                <label>offset <input type="number" id="sliceOffset" value="0" step="0.1" style="width:5em"> mm</label>
+                <label id="sliceZScaleCtl">z × <input type="number" id="zScale" value="" min="0.1" step="0.1" style="width:5em" placeholder="auto" title="positive value, or blank for automatic"></label>
               </span>
               <span id="r3dCtl" class="hidden row tight nowrap"><label>thickness × <input type="number" id="r3dZ" value="1" min="1" max="50" style="width:4em"></label>
                 <span class="btns"><button id="r3dTop">Top view</button><button id="r3dBottom">Bottom view</button><button id="r3dIso">3D view</button></span></span>
+              <label class="result-palette-control hidden" id="r3dPaletteControl">palette
+                <select id="r3dPalette"><option value="inferno">Inferno</option><option value="viridis">Viridis</option><option value="plasma">Plasma</option><option value="turbo">Turbo</option><option value="blue-white-red">Cool to Hot</option></select>
+              </label>
             </div>
             <div class="mapwrap viewer" id="mapWrap"><canvas id="map"></canvas><div id="mapTip" class="tip hidden"></div></div>
-            <div class="v3dwrap hidden" id="r3dWrap"><div class="v3d res viewer" id="v3d7"></div><div id="r3dTip" class="tip hidden"></div><p class="hint" id="r3dNote"></p>
+            <div class="v3dwrap hidden" id="r3dWrap"><div class="v3d res viewer" id="v3d7"></div>
+              <div id="r3dTip" class="tip hidden"></div><p class="hint" id="r3dNote"></p>
               <div class="row tight wrap hidden" id="airCtl" title="a section through the air around the board (forced air, airflow simulation)">
                 <b>Air</b>
                 <select id="airPlane"><option value="off">off</option><option value="along">section along the flow</option><option value="across">section across the flow</option><option value="level">level above the board</option></select>
@@ -536,7 +542,7 @@
                 <label class="chk" id="airOwnL" title="air temperature on its own colour scale instead of the board's"><input type="checkbox" id="airOwn"> own scale</label>
               </div>
               <p class="hint" id="airNote"></p></div>
-            <div class="legend"><span id="lgMin"></span><div class="bar" id="lgBar"></div><span id="lgMax"></span><span id="lgUnit">°C</span></div>
+            <div class="legend" id="lgLegend"><span id="lgMin"></span><div class="bar" id="lgBar"></div><span id="lgMax"></span><span id="lgUnit">°C</span></div>
             <div class="row tight rangectl"><label class="chk"><input type="checkbox" id="rgAuto" checked> auto range</label>
               <label>min <input type="number" id="rgMin" step="any" style="width:6em" disabled> °C</label>
               <label>max <input type="number" id="rgMax" step="any" style="width:6em" disabled> °C</label>
