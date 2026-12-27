@@ -7,6 +7,7 @@ const AN = {
   case: null,
   lines: [],           // profile lines being drawn: {kind, a, b, axis, pos}
   drawing: false, pending: null,
+  probes: [], placingProbe: false, probePlacement: "slice",
   hlPart: null,        // footprint outline highlighted on the map
   compare: null,       // last comparison (with maps)
 };
@@ -14,6 +15,7 @@ const AN_CARDS = [
   ["coupling", "Coupling matrix", "One extra solve per heat source at 1 W (the others off), on the same mesh or voxel grid. Gives each source's self heating and how much it heats the others (K/W), and recomputes every temperature instantly for any mix of powers."],
   ["network", "Thermal network", "A junction-to-ambient resistance ladder for each heat source, from the 3D solution: junction → case, solder, PCB, board surface → ambient (and the part's own surface as a parallel path). Each source is solved on its own at 1 W (the same solves give the coupling matrix); the heating from the other parts is shown separately. Run from the Solve step."],
   ["profile", "Line profiles", "Draw lines on the Top / Bottom map or on a cross-section and plot the temperature along them."],
+  ["probes", "Point temperature probes", "Sample the solved temperature at named 3D points, including locations inside a package or die."],
   ["components", "Component temperatures", "The board temperature under every footprint (heat sources: their modelled body), with a threshold to flag hot parts, and how much of the board is above a temperature."],
   ["compare", "Compare cases", "Another solved case against this one: each source's Tmax side by side, and the temperature difference on the map."],
   ["sweep", "Parameter sweep", "Vary one setting over a list of values and solve each on the same mesh (or voxel grid): Tmax of every source against it."],
@@ -25,10 +27,11 @@ const anaWhen = (r) => r ? `made ${new Date(r.created * 1000).toLocaleString()}`
 async function anaLoad() {
   const c = $("#caseSel").value;
   if (!c) return;
-  if (AN.case !== c) { AN.lines = []; AN.pending = null; AN.hlPart = null; AN.drawing = false; }
+  if (AN.case !== c) { AN.lines = []; AN.pending = null; AN.hlPart = null; AN.drawing = false; AN.probes = []; AN.placingProbe = false; }
   AN.case = c;
   try { AN.data = await api("analysis", { project_path: S.path, case: c, kind: "load" }); }
   catch (e) { $("#anaCard").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  AN.probes = (AN.data.results?.probes?.probes || []).map((p) => ({ ...p }));
   if (AN.compare && AN.compare.case !== c) { AN.compare = null; S.diffMaps = null; }
   renderAnaButtons();
   if (AN.open) renderAnaCard();
@@ -52,7 +55,7 @@ function anaShell(k, body) {
 }
 function renderAnaCard() {
   if (!AN.open) { $("#anaCard").innerHTML = ""; return; }
-  ({ coupling: cardCoupling, network: cardNetwork, profile: cardProfile, components: cardComponents, compare: cardCompare,
+  ({ coupling: cardCoupling, network: cardNetwork, profile: cardProfile, probes: cardProbes, components: cardComponents, compare: cardCompare,
      sweep: cardSweep, heatpaths: cardHeatpaths, report: cardReport })[AN.open]();
 }
 // a study's results: when they were made, and where to run it again
@@ -258,15 +261,74 @@ function cardProfile() {
     };
   }
 }
+
+function cardProbes() {
+  const r = AN.data?.results?.probes;
+  if (r && r.probes && !AN.probes.length) AN.probes = r.probes.map((p) => ({ ...p }));
+  const rows = AN.probes.map((p, i) => `<tr><td><input data-probe-name="${i}" value="${esc(p.name)}" aria-label="Probe name"></td>
+    <td><span class="row tight">${["x", "y", "z"].map((axis) => `<label>${axis} <input data-probe-axis="${axis}" data-probe-index="${i}" type="number" step="0.01" value="${Number(p[axis]).toFixed(3)}" aria-label="Probe ${axis} coordinate"></label>`).join("")} mm</span></td><td>${p.T_C == null ? "outside model" : `${fmt(p.T_C, 2)} °C`}</td>
+    <td><button data-probe-remove="${i}" title="Remove probe">×</button></td></tr>`).join("");
+  anaShell("probes", `<div class="row tight"><button id="ptPlace3d" class="${AN.placingProbe && AN.probePlacement === "3d" ? "primary" : ""}">${AN.placingProbe && AN.probePlacement === "3d" ? "Click a point on the 3D model…" : "Place in 3D"}</button>
+    <button id="ptPlaceSlice" class="${AN.placingProbe && AN.probePlacement === "slice" ? "primary" : ""}">${AN.placingProbe && AN.probePlacement === "slice" ? "Click a point on the cross-section…" : "Place on cross-section"}</button>
+    <button id="ptClear" ${AN.probes.length ? "" : "disabled"}>Clear probes</button><span class="hint">${AN.probes.length} probe(s) · ${anaWhen(r)}</span></div>
+    <p class="hint">Place in 3D by clicking the model surface, or use a cross-section to set a point inside the model. Probe values are interpolated from the solved temperature field.</p>
+    <div class="tablewrap"><table class="data"><thead><tr><th>Name</th><th>Board position (x, y, z)</th><th>Temperature</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="hint">No point probes yet.</td></tr>`}</tbody></table></div>`);
+  $("#ptPlace3d").onclick = () => {
+    AN.placingProbe = !(AN.placingProbe && AN.probePlacement === "3d"); AN.probePlacement = "3d";
+    if (AN.placingProbe && S.view !== "3d") $('#viewSeg button[data-view="3d"]')?.click();
+    cardProbes(); drawMap();
+  };
+  $("#ptPlaceSlice").onclick = () => {
+    AN.placingProbe = !(AN.placingProbe && AN.probePlacement === "slice"); AN.probePlacement = "slice";
+    if (AN.placingProbe && S.view !== "slice") $('#viewSeg button[data-view="slice"]')?.click();
+    cardProbes(); drawMap();
+  };
+  $("#ptClear").onclick = () => { AN.probes = []; AN.placingProbe = false; probesRun(); };
+  $$("[data-probe-name]").forEach((el) => (el.onchange = () => {
+    AN.probes[+el.dataset.probeName].name = el.value.trim() || `Probe ${+el.dataset.probeName + 1}`; probesRun();
+  }));
+  $$('[data-probe-axis]').forEach((el) => (el.onchange = () => {
+    const value = Number(el.value);
+    if (!Number.isFinite(value)) return;
+    AN.probes[+el.dataset.probeIndex][el.dataset.probeAxis] = value; probesRun();
+  }));
+  $$("[data-probe-remove]").forEach((el) => (el.onclick = () => {
+    AN.probes.splice(+el.dataset.probeRemove, 1); probesRun();
+  }));
+}
+async function probesRun() {
+  try { const r = await api("analysis", { project_path: S.path, case: AN.case, kind: "probes", probes: AN.probes });
+    AN.data.results.probes = r; AN.probes = r.probes.map((p) => ({ ...p })); }
+  catch (e) { alert(e.message); return; }
+  renderAnaButtons(); cardProbes(); drawMap();
+  if (S.view === "3d" && typeof load3dResult === "function") load3dResult();
+}
+window.placeProbeFrom3D = (x, y, z) => {
+  if (AN.open !== "probes" || !AN.placingProbe || AN.probePlacement !== "3d") return;
+  const n = AN.probes.length + 1;
+  AN.probes.push({ id: `probe${Date.now()}`, name: `Probe ${n}`, x, y, z });
+  AN.placingProbe = false;
+  probesRun();
+};
+window.pointProbesFor3D = () => AN.open === "probes" ? AN.probes : [];
 async function profileRun() {
   try { const r = await api("analysis", { project_path: S.path, case: AN.case, kind: "profile", lines: AN.lines });
     AN.data.results.profile = r; } catch (e) { alert(e.message); return; }
   renderAnaButtons(); cardProfile(); drawMap();
 }
 function mapClick(ev) {
-  if (AN.open !== "profile" || !AN.drawing || !S.mapXf || S.view === "3d") return;
+  if (!S.mapXf || S.view === "3d") return;
   const X = S.mapXf, r = $("#map").getBoundingClientRect();
   const px = ((ev.clientX - r.left) * X.dpr - X.ox) / X.s, py = ((ev.clientY - r.top) * X.dpr - X.oy) / X.s;
+  if (AN.open === "probes" && AN.placingProbe && AN.probePlacement === "slice" && S.view === "slice") {
+    const n = AN.probes.length + 1;
+    const probe = {
+      x: S.sliceAx === "x" ? px : S.viewData.pos,
+      y: S.sliceAx === "x" ? S.viewData.pos : px, z: -py / X.zs };
+    AN.probes.push({ id: `probe${Date.now()}`, name: `Probe ${n}`, ...probe });
+    probesRun(); return;
+  }
+  if (AN.open !== "profile" || !AN.drawing) return;
   const pt = S.view === "slice" ? [px, -py / X.zs] : [px, py];
   if (!AN.pending) { AN.pending = pt; drawMap(); return; }
   const ln = S.view === "slice" ? { kind: "section", axis: S.sliceAx, pos: S.viewData.pos, a: AN.pending, b: pt } : { kind: S.view, a: AN.pending, b: pt };
@@ -277,6 +339,17 @@ function mapClick(ev) {
 // drawn on top of the map by drawMap
 function anaOverlay(ctx, X) {
   const P = (p) => (S.view === "slice" ? [X.ox + p[0] * X.s, X.oy - p[1] * X.zs * X.s] : [X.ox + p[0] * X.s, X.oy + p[1] * X.s]);
+  if (AN.open === "probes" && S.view === "slice") {
+    AN.probes.forEach((p, i) => {
+      const onSection = S.sliceAx === "x" ? Math.abs(p.y - (S.viewData?.pos ?? 0)) < 1e-5 : Math.abs(p.x - (S.viewData?.pos ?? 0)) < 1e-5;
+      if (!onSection) return;
+      const q = P(S.sliceAx === "x" ? [p.x, p.z] : [p.y, p.z]);
+      ctx.fillStyle = Charts.cat(i); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * X.dpr;
+      ctx.beginPath(); ctx.arc(q[0], q[1], 6 * X.dpr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.font = `${0.8 * remPx() * X.dpr}px system-ui`; ctx.fillText(p.name, q[0] + 8 * X.dpr, q[1] - 8 * X.dpr);
+    });
+    if (AN.placingProbe) { ctx.fillStyle = "#fff"; ctx.font = `${0.8 * remPx() * X.dpr}px system-ui`; ctx.fillText("Click to place probe", 12 * X.dpr, 22 * X.dpr); }
+  }
   if (AN.open === "profile") {
     AN.lines.forEach((ln, k) => {
       const here = S.view === "slice" ? ln.kind === "section" && ln.axis === S.sliceAx && Math.abs((ln.pos ?? 0) - (S.viewData?.pos ?? 0)) < 1e-6 : ln.kind === S.view;

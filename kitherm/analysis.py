@@ -10,6 +10,7 @@ runs on its own: each one is started by the user.
   sweep       one setting (a power, a boundary's h / T / q, a conductivity,
               via plating) over a list of values, one solve each
   profile     temperature along lines on the top / bottom map or a section
+  probes      temperature at named 3D points in the model
   components  temperature on the board under every footprint; area by
               temperature (histogram)
   compare     two cases: per-source table and a temperature-difference map
@@ -36,7 +37,7 @@ import numpy as np
 
 from . import project as P
 
-KINDS = ("coupling", "sweep", "components", "compare", "heatpaths", "profile", "network")
+KINDS = ("coupling", "sweep", "components", "compare", "heatpaths", "profile", "probes", "network")
 
 
 # ---------------------------------------------------------------- storage
@@ -667,8 +668,8 @@ def sweep(proj: dict, case: str, pid: str, values: list[float], log=print) -> di
 # ---------------------------------------------------------------- profiles
 def profile(proj: dict, case: str, lines: list[dict], n: int = 200) -> dict:
     """lines: [{kind: 'top'|'bottom', a: [x, y], b: [x, y]}] in board mm, or
-    {kind: 'section', axis: 'x'|'y', pos, a: [h, z], b: [h, z]} on a section
-    (h = board x for axis 'x', board y for axis 'y')."""
+    {kind: 'section', axis: 'x'|'y', pos, a, b} on a vertical section in
+    (horizontal, z) coordinates."""
     c = _case(proj, case)
     out = []
     for ln in lines[:12]:
@@ -682,12 +683,35 @@ def profile(proj: dict, case: str, lines: list[dict], n: int = 200) -> dict:
             pos = float(ln["pos"])
             if ln["axis"] == "x":            # plane at board y = pos, section in (x, z)
                 p3 = np.stack([pts[:, 0], np.full(n, pos), pts[:, 1]], axis=1)
-            else:
+            elif ln["axis"] == "y":
                 p3 = np.stack([np.full(n, pos), pts[:, 0], pts[:, 1]], axis=1)
+            else:
+                raise ValueError(f"unknown section axis {ln['axis']!r}")
             T = c.probe(p3)
         T = [None if not np.isfinite(x) else round(float(x), 4) for x in T]
         out.append(dict(ln, dist=np.round(dist, 4).tolist(), T=T))
     return save(proj, case, "profile", dict(lines=out))
+
+
+def point_probes(proj: dict, case: str, probes: list[dict]) -> dict:
+    """Temperature at named points in board coordinates (x, y, z), mm."""
+    if len(probes) > 100:
+        raise ValueError("a case can have at most 100 point probes")
+    c = _case(proj, case)
+    out = []
+    for i, p in enumerate(probes):
+        try:
+            xyz = [float(p[k]) for k in ("x", "y", "z")]
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"probe {i + 1} needs numeric x, y and z coordinates") from None
+        if not np.all(np.isfinite(xyz)):
+            raise ValueError(f"probe {i + 1} coordinates must be finite")
+        T = float(c.probe(np.asarray([xyz], float))[0])
+        out.append(dict(id=str(p.get("id") or f"probe{i + 1}"),
+                        name=str(p.get("name") or f"Probe {i + 1}"),
+                        x=round(xyz[0], 5), y=round(xyz[1], 5), z=round(xyz[2], 5),
+                        T_C=round(T, 4) if np.isfinite(T) else None))
+    return save(proj, case, "probes", dict(probes=out))
 
 
 # ---------------------------------------------------------------- components

@@ -25,7 +25,8 @@
     "include_vias": true,
     "custom_pads": true,
     "region": null,
-    "solder_mask": "board"
+    "solder_mask": "board",
+    "layer_thickness": {}
   },
   "sources": [
     {
@@ -121,11 +122,27 @@
   ],
   "ambient_C": 25,
   "solver": {
-    "linear_tolerance": "auto"
+    "linear_tolerance": "auto",
+    "study": {
+      "type": "general"
+    },
+    "adapt": {
+      "enabled": true,
+      "passes": 3
+    }
   },
   "mesh": {
     "fine": 0.1,
     "copper": 0.5,
     "max": 2.265
+  },
+  "method": "voxel",
+  "airflow": {
+    "enabled": false,
+    "method": "simulation",
+    "buoyancy": true,
+    "speed_m_s": 0,
+    "cfm": null,
+    "inlet": "-x"
   }
 }

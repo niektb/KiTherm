@@ -96,6 +96,8 @@ def suggest(rows: list[dict], pairs=(), float_ids=(), ctx: dict | None = None) -
             pick, kind = ("conductor", r.get("attach_mat") or DIE_ATTACH_DEFAULT, "die attach (added)"), "attach"
         elif r.get("added") == "die":
             pick, kind = ("source", "Silicon", "the die (added): makes the heat"), "die"
+        elif r.get("added") == "die_region":
+            pick, kind = ("source", "Silicon", "a die heat region (added): makes the heat"), "die_region"
         elif kind == "winding":
             pick = ("source", "Copper", "winding: makes the copper loss")
         elif kind == "die":

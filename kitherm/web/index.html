@@ -516,11 +516,12 @@
           <div class="box viewbox">
             <div class="row tight">
               <h3>Temperature</h3>
-              <div class="seg" id="viewSeg"><button data-view="top" class="on">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d">3D</button><button data-view="h" id="viewH" title="the heat-transfer coefficient h each surface got (natural convection: from its own temperature)">h map</button></div>
+              <div class="seg" id="viewSeg"><button data-view="top">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d" class="on">3D</button><button data-view="h" id="viewH" title="the heat-transfer coefficient h each surface got (natural convection: from its own temperature)">h map</button></div>
               <span id="sliceCtl" class="hidden row tight">
                 <label>through <select id="sliceSrc"></select></label>
                 <div class="seg" id="sliceAx"><button data-ax="x" class="on">along x</button><button data-ax="y">along y</button></div>
-                <label>z × <input type="number" id="zScale" value="0" step="1" style="width:4em" title="0 = automatic"></label>
+                <label>offset <input type="number" id="sliceOffset" value="0" step="0.1" style="width:5em"> mm</label>
+                <label id="sliceZScaleCtl">z × <input type="number" id="zScale" value="" min="0.1" step="0.1" style="width:5em" placeholder="auto" title="positive value, or blank for automatic"></label>
               </span>
               <span id="r3dCtl" class="hidden row tight nowrap"><label>thickness × <input type="number" id="r3dZ" value="1" min="1" max="50" style="width:4em"></label>
                 <span class="btns"><button id="r3dTop">Top view</button><button id="r3dBottom">Bottom view</button><button id="r3dIso">3D view</button></span></span>

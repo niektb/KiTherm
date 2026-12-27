@@ -36,6 +36,9 @@ MATERIALS = {
     "Silver epoxy": 11.0,
     "Die-attach epoxy (standard)": 1.1,      # AN-1520's die attach; non-conductive epoxies 0.3 ... 1.5
     "Die-attach film (DAF)": 0.3,
+    # Homogenized flip-chip bump + underfill layer; literature examples vary
+    # with bump density (roughly 1.4–2.6 W/mK), so this is an editable default.
+    "Flip-chip bumps + underfill (effective)": 2.0,
     "Silver sinter": 200.0,
     "SAC305 solder": 58.0,
     "SnPb solder": 50.0,
@@ -66,7 +69,8 @@ MATERIAL_GROUPS = {
                            "High-conductivity Cu leadframe (C151 / C18150)", "Alloy 42 leadframe (Fe-Ni)",
                            "Gold bond wire", "Aluminium bond wire"],
     "Solders, attach & interface": ["SAC305 solder", "SnPb solder", "Silver sinter", "Silver epoxy",
-                                    "Die-attach epoxy (standard)", "Die-attach film (DAF)", "Thermal interface pad",
+                                    "Die-attach epoxy (standard)", "Die-attach film (DAF)",
+                                    "Flip-chip bumps + underfill (effective)", "Thermal interface pad",
                                     "Solder mask", "Thermal grease", "Gap pad", "Phase-change pad",
                                     "Graphite sheet", "Kapton film", "Air gap"],
     "Package & passive bodies": ["IC package body (effective)", "Mold compound (package)", "Mold compound, high-thermal",
