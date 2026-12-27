@@ -2,8 +2,8 @@
 ``python -m kitherm version``.
 
   version  the release number below (bump it for a new feature set)
-  build    the number of commits in the repository, plus the short commit
-           hash and the commit date
+  build    the number of commits in the repository (a modified checkout shows
+           the next build number), plus the short commit hash and commit date
 
 Run from a git checkout, the build comes from git (and is marked
 "modified" if there are uncommitted changes). Installed without git, it
@@ -37,7 +37,9 @@ def from_git() -> dict | None:
         dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    return dict(version=__version__, build=build, commit=commit, date=date, dirty=dirty, source="git")
+    # A local checkout with edits is the next build being worked on. Showing
+    # HEAD's count here made an editable install look unchanged after edits.
+    return dict(version=__version__, build=build + int(dirty), commit=commit, date=date, dirty=dirty, source="git")
 
 
 def build_info() -> dict:
@@ -78,7 +80,7 @@ def stamp(next_commit: bool = False) -> dict:
         shallow = _git("rev-parse", "--is-shallow-repository") == "true"
     except (OSError, subprocess.SubprocessError):
         shallow = False
-    d = dict(build=None if shallow else i["build"] + (1 if next_commit else 0), commit=i["commit"],
+    d = dict(build=None if shallow else i["build"] + (1 if next_commit and not i["dirty"] else 0), commit=i["commit"],
              date=datetime.date.today().isoformat() if next_commit else i["date"])
     STAMP.write_text(json.dumps(d, indent=1) + "\n")
     return d

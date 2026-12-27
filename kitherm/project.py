@@ -360,7 +360,7 @@ METHODS = ("mesh", "voxel")
 
 def method(project: dict) -> str:
     """How the project is solved: "mesh" (Gmsh + Elmer / SPARTA, the default)
-    or "voxel" (a rectilinear grid on the GPU, kitherm.voxel)."""
+    or "voxel" (a rectilinear grid solved on a CPU or GPU, kitherm.voxel)."""
     return (project.get("method") or "mesh").lower()
 
 

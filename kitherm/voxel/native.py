@@ -10,9 +10,8 @@ dispatched through a small backend:
                   are queued into one command buffer and only committed when
                   the host needs a value (the coarse solve, a residual check).
     CudaBackend   NVIDIA GPUs through CuPy/NVRTC, for board and airflow kernels.
-    ShimBackend   the same MSL compiled as C++ on the CPU (kitherm.voxel.msl_host),
-                  for the tests on machines without a GPU. Not a solve path:
-                  backend() only returns it when KITHERM_VOXEL_BACKEND=shim.
+    OpenCLBackend GPU kernels through PyOpenCL.
+    ShimBackend   native C++ kernels for tests only.
 
 The CG scalars (r.z, p.Ap, alpha, beta) never leave the device: they live in
 a small buffer and tiny one-thread kernels update them, so a CG iteration
@@ -35,7 +34,7 @@ T_DOT = 4096                       # threads in a dot product's first pass
 
 # ------------------------------------------------------------------ backends
 class ShimBackend:
-    """The kernels compiled for the CPU (tests only). Buffers are NumPy arrays."""
+    """The CPU kernel implementation. Buffers are NumPy arrays."""
     name = "shim"
 
     def __init__(self):
@@ -174,26 +173,61 @@ class CudaBackend:
             buf.set(value)
 
 
+class OpenCLBackend(CudaBackend):
+    """Portable CPU and GPU kernels through PyOpenCL."""
+    name = "opencl"
+
+    def __init__(self, device=None):
+        from .opencl import OpenCL
+        self.M = OpenCL(device)
+        self.pipes = self.M.compile(MSL_ALL)
+        self.device_name = self.M.name
+        self.device_type = self.M.device_type
+        self.working_set = self.M.working_set
+        self.loaded = set()
+        self.n_dispatch = self.n_sync = 0
+
+    def view(self, buf):
+        return buf.get()
+
+    def to_host(self, buf):
+        return buf.get()
+
+
 def make_backend(name="metal"):
-    return {"metal": MetalBackend, "cuda": CudaBackend, "shim": ShimBackend}[name]()
+    return {"metal": MetalBackend, "cuda": CudaBackend, "opencl": OpenCLBackend, "shim": ShimBackend}[name]()
 
 
 _BACKENDS = {}
 
 
-def backend(name=None):
-    """The GPU backend, created once per process (compiling the kernels takes a
-    moment). name: "metal" (default), "cuda", or "shim" (tests only); the environment
+def backend(name=None, opencl_device=None):
+    """The selected backend, created once per process (compiling the kernels takes a
+    moment). name: "metal", "cuda", "opencl", or "shim" (tests only); the environment
     variable KITHERM_VOXEL_BACKEND overrides the default. Raises
     VoxelUnavailable with what to do when the GPU cannot be used."""
     import os
     import platform
     from . import VoxelUnavailable
-    name = name or os.environ.get("KITHERM_VOXEL_BACKEND") or ("metal" if platform.system() == "Darwin" else "cuda")
-    if name in _BACKENDS:
-        return _BACKENDS[name]
+    default = "metal" if platform.system() == "Darwin" else "cuda"
+    name = (name or "auto").lower()
+    if name == "auto":
+        name = (os.environ.get("KITHERM_VOXEL_BACKEND") or default).lower()
+        if name == "auto":
+            name = default
+    selection = opencl_device
+    if selection in (None, "auto"):
+        selection = os.environ.get("KITHERM_OPENCL_DEVICE", "auto")
+    key = (name, str(selection)) if name == "opencl" else name
+    if key in _BACKENDS:
+        return _BACKENDS[key]
     if name == "shim":
         B = ShimBackend()
+    elif name == "opencl":
+        try:
+            B = OpenCLBackend(selection)
+        except Exception as e:
+            raise VoxelUnavailable(f"The OpenCL device could not be used: {e}") from None
     elif name == "cuda":
         try:
             B = CudaBackend()
@@ -208,8 +242,8 @@ def backend(name=None):
         except RuntimeError as e:
             raise VoxelUnavailable(f"The Metal GPU could not be used: {e}") from None
     else:
-        raise ValueError(f"unknown voxel backend {name!r} (metal, cuda or shim)")
-    _BACKENDS[name] = B
+        raise ValueError(f"unknown voxel backend {name!r} (auto, opencl, metal, cuda or shim)")
+    _BACKENDS[key] = B
     return B
 
 

@@ -265,12 +265,15 @@ async function doUpdate(btn) {
 function renderEnvBox() {
   const e = S.env;
   if (!e || !$("#envBox")) return;
-  const vx = isVoxel(), gi = e.voxel || {};
+  const vx = isVoxel(), raw = e.voxel || {};
+  const gi = vx && S.proj.voxel?.backend === "opencl"
+    ? openclInfo()
+    : raw;
   const row = (k, ok, v, dim) => `<div${dim ? ' class="envdim" title="used by the mesh method only"' : ""}><span>${k}</span><span class="${dim ? "" : ok ? "ok" : "bad"}" title="${esc(v)}">${dim ? "·" : ok ? "✓" : "✗"} ${esc(String(v).slice(0, 18))}</span></div>`;
   $("#envBox").innerHTML =
     row("Python", !e.py?.advice, e.python) + row("numpy", e.numpy, e.numpy ? "ok" : "not installed") +
     (e.py?.advice ? `<div class="envwarn" title="${esc(e.executable)}">${esc(e.py.advice)}</div>` : "") +
-    `<div title="${esc(gi.available ? `the voxel method runs on ${gi.device || "the GPU"}` : gi.why || "")}"><span>GPU</span><span class="${gi.available ? "ok" : vx ? "bad" : ""}">${gi.available ? "✓" : vx ? "✗" : "·"} ${esc(String(gi.available ? gi.device || "Metal" : "none usable").slice(0, 18))}</span></div>` +
+    `<div title="${esc(gi.available ? `the voxel method runs on ${gi.device || "the GPU"}` : gi.why || "")}"><span>${vx && S.proj.voxel?.backend === "opencl" ? "OpenCL" : "GPU"}</span><span class="${gi.available ? "ok" : vx ? "bad" : ""}">${gi.available ? "✓" : vx ? "✗" : "·"} ${esc(String(gi.available ? gi.device || "Metal" : "none usable").slice(0, 18))}</span></div>` +
     row("Gmsh", !!e.gmsh, e.gmsh || "not found — see Settings › Tool locations") +
     row("Elmer", !!e.elmer.mode, e.elmer.mode ? e.elmer.version || "found" : "not found", vx) +
     row("kicad-cli", !!e.kicad_cli?.found, e.kicad_cli?.found ? e.kicad_cli.version : "not found (optional)", vx) +
@@ -532,10 +535,19 @@ function renderStep1() {
 }
 
 // Board › Method: the mesh method (Gmsh + Elmer / SPARTA) or the voxel method
-// (a rectilinear grid on the GPU, kitherm/voxel); always shown since 0.4.0
+// (a rectilinear grid, kitherm/voxel); always shown since 0.4.0
 const METHODS = [["mesh", "Gmsh mesh", "Gmsh meshes the board and the parts; Elmer or SPARTA solves. Every feature, any computer."],
-  ["voxel", "Voxel grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved on the GPU: no mesh to build, seconds to a minute. Apple Silicon Macs use Metal; NVIDIA GPUs use CUDA for board and airflow solves. CUDA requires the voxel-cuda install extra. Some studies and post-processing tools are available only for board-only solves."]];
+  ["voxel-gpu", "Voxel Grid (GPU)", "A rectilinear grid whose layers follow the stack-up, solved with CUDA on NVIDIA or Metal on Apple Silicon. Supports board-only and simulated-airflow solves. Grid generation and solver setup run on the CPU; solver iterations run on the GPU. With simulated airflow, the coupling matrix, thermal network, sweeps, grid check and heat paths are not yet available."],
+  ["voxel-opencl", "Voxel Grid (OpenCL)", "The same voxel solver through OpenCL, on the CPU or a supported GPU. Tested on an AMD CPU and NVIDIA GPU; AMD GPUs and Intel CPUs/GPUs still need hardware testing. Choose a device below to test the CPU explicitly; Automatic prefers an AMD/Intel GPU, then a CPU, then another GPU. Supports board-only and simulated-airflow solves. Grid generation and solver setup run on the CPU; solver iterations run on the selected device. With simulated airflow, the coupling matrix, thermal network, sweeps, grid check and heat paths are not yet available."]];
 const isVoxel = () => !!(S.proj && S.proj.method === "voxel");
+function openclInfo() {
+  const gi = S.env?.voxel || {}, selected = S.proj?.voxel?.opencl_device ?? "auto";
+  if (selected === "auto") return { available: gi.opencl_available, device: gi.opencl_device,
+    type: gi.opencl_device_type, why: gi.opencl_why };
+  const d = (gi.opencl_devices || []).find(d => d.index === selected);
+  return d ? { available: true, device: d.name, type: d.type }
+    : { available: false, why: `OpenCL device ${selected} is unavailable. Select another device in Board › Method.` };
+}
 // body.voxel hides the mesh-only controls (.meshonly) and shows .voxelonly ones; step 7 becomes "Voxel grid"
 function applyMethod() {
   const v = isVoxel();
@@ -550,16 +562,33 @@ function renderMethod() {
   const p = S.proj, m = p.method || "mesh";
   applyMethod();
   const gi = (S.env && S.env.voxel) || {};
+  const vx = p.voxel || {}, opencl = vx.backend === "opencl", gpuOK = !!gi.available, oi = openclInfo(), openclOK = oi.available === true;
+  const usable = opencl ? openclOK : gpuOK;
+  const selected = m === "mesh" ? "mesh" : opencl ? "voxel-opencl" : "voxel-gpu";
   el.innerHTML = `<div class="box"><h3>Method</h3>` +
-    `<div class="seg" id="methodSeg">${METHODS.map(([k, l]) => `<button data-m="${k}" class="${m === k ? "on" : ""}">${l}</button>`).join("")}</div>` +
-    `<p class="hint">${METHODS.find(([k]) => k === m)[2]} Switching keeps every setting; only a new run is needed.</p>` +
-    (m === "voxel" ? `<p class="hint" data-keep>${gi.available ? `Runs on <b>${esc(gi.device || "the GPU")}</b>. ` : ""}Cell sizes and a view of the grid: <a href="#" id="goGrid">Voxel grid ›</a></p>` : "") +
-    (m === "voxel" && gi.available === false ? `<p class="hint warnc">No usable GPU here: ${esc(gi.why || "")}. Use the mesh method on this computer.</p>` : "") + `</div>`;
+    `<div class="seg wrap" id="methodSeg">${METHODS.map(([k, l]) => `<button data-m="${k}" class="${selected === k ? "on" : ""}">${l}</button>`).join("")}</div>` +
+    `<p class="hint">${METHODS.find(([k]) => k === selected)[2]} Switching keeps every setting; only a new run is needed.</p>` +
+    (m === "voxel" && opencl ? `<label>OpenCL device <select id="openclDevice"><option value="auto">Automatic (AMD/Intel GPU, then CPU)</option>${(gi.opencl_devices || []).map(d => `<option value="${d.index}"${vx.opencl_device === d.index ? " selected" : ""}>${esc(d.type + ": " + d.name + " — " + d.platform)}</option>`).join("")}${vx.opencl_device != null && vx.opencl_device !== "auto" && !(gi.opencl_devices || []).some(d => d.index === vx.opencl_device) ? `<option value="${esc(vx.opencl_device)}" selected>Unavailable device ${esc(vx.opencl_device)}</option>` : ""}</select></label>` : "") +
+    (m === "voxel" ? `<p class="hint" data-keep>${usable ? `Runs on <b>${esc(opencl ? oi.device || "OpenCL device" : gi.device || "GPU")}</b>. ` : ""}Cell sizes and a view of the grid: <a href="#" id="goGrid">Voxel grid ›</a></p>` : "") +
+    (m === "voxel" && !usable ? `<p class="hint warnc">${opencl ? `OpenCL unavailable: ${esc(oi.why || "install the voxel-opencl extra and a CPU runtime or GPU OpenCL driver")}.` : `No usable GPU here: ${esc(gi.why || "")}.`}</p>` : "") + `</div>`;
   wireOffFix(el, renderStep1);
+  if ($("#openclDevice")) $("#openclDevice").onchange = ev => {
+    if (ev.target.value === "auto") delete p.voxel.opencl_device;
+    else p.voxel.opencl_device = Number(ev.target.value);
+    changed(); renderMethod(); renderEnvBox();
+  };
   if ($("#goGrid")) $("#goGrid").onclick = (ev) => { ev.preventDefault(); setStep(5); };
   $$("#methodSeg button", el).forEach((b) => (b.onclick = () => {
-    p.method = b.dataset.m === "mesh" ? undefined : b.dataset.m;
-    changed(); renderMethod();
+    const choice = b.dataset.m;
+    if (choice === "mesh") p.method = undefined;
+    else {
+      p.method = "voxel";
+      p.voxel = { ...(p.voxel || {}) };
+      if (choice === "voxel-opencl") p.voxel.backend = "opencl";
+      else delete p.voxel.backend;
+      if (!Object.keys(p.voxel).length) delete p.voxel;
+    }
+    changed(); renderMethod(); renderEnvBox();
   }));
 }
 
@@ -1592,7 +1621,7 @@ function renderAirCard() {
   const el = $("#airCard");
   if (isVoxel()) {
     if (a.enabled) return renderAirCardVoxel(a, mode, el);
-    el.innerHTML = `<p class="hint">Off: the convection boundaries above use their own h (fixed, or the natural-convection correlations). <i>Still air</i> and <i>Fan</i> put a box of air around the board on the voxel grid: board, parts and air solved together on the GPU.</p>`;
+    el.innerHTML = `<p class="hint">Off: the convection boundaries above use their own h (fixed, or the natural-convection correlations). <i>Still air</i> and <i>Fan</i> put a box of air around the board on the voxel grid: board, parts and air solved together on the selected backend.</p>`;
     return;
   }
   if (!a.enabled) {
@@ -1684,7 +1713,7 @@ function wireAirCard(el) {
   if ($("#airBuoy")) $("#airBuoy").onchange = (e) => { af().buoyancy = e.target.checked; changed(); renderAirCard(); if (S.step === 6) renderStudy(); };
   loadAirInfo();
 }
-// the Airflow card of a voxel project: board, parts and air on one grid on the GPU
+// the Airflow card of a voxel project: board, parts and air on one grid
 // (kitherm/voxel/air.py); no quick or saved-h method, no air mesh, no board <-> air loop
 function renderAirCardVoxel(a, mode, el) {
   const still = mode === "still";
@@ -1722,7 +1751,7 @@ function renderAirCardVoxel(a, mode, el) {
     <div id="airObsList" class="hint">…</div></div>
   <p class="hint" id="airInfo">…</p>
   <div id="airAdvice"></div>
-  <p class="hint">Board, parts and air are solved together on one voxel grid on the GPU: no air mesh and no board-air loop. The air takes the heat from the surface cells it touches, in place of the convection boundaries' h; radiation stays (to the ambient). Steady flow, ${still || a.buoyancy ? "laminar unless set, with buoyancy" : "laminar unless set"}. On the 4-layer buck DC-DC board, against the mesh method's airflow simulation, Q2 and U1 read within about 1.4 K either way, but Q1 and L4 read 1.0–2.9 K cooler (not explained yet). Minutes a run.</p>
+  <p class="hint">Board, parts and air are solved together on one voxel grid: no air mesh and no board-air loop. The air takes the heat from the surface cells it touches, in place of the convection boundaries' h; radiation stays (to the ambient). Steady flow, ${still || a.buoyancy ? "laminar unless set, with buoyancy" : "laminar unless set"}. On the 4-layer buck DC-DC board, against the mesh method's airflow simulation, Q2 and U1 read within about 1.4 K either way, but Q1 and L4 read 1.0–2.9 K cooler (not explained yet). Minutes a run.</p>
   ${warn.map((w) => `<div class="warn">⚠ ${w}</div>`).join("")}`;
   $$("[data-va]", el).forEach((i) => (i.onchange = () => {
     const x = parseFloat(i.value);
@@ -2081,8 +2110,10 @@ function renderSolverEngine() {
 function renderStep6() {
   $("#caseName").value = S.proj.case || "baseline";
   const gi = (S.env && S.env.voxel) || {};
-  $("#voxSolver").innerHTML = gi.available ? `Voxel grid on the GPU: <b>${esc(gi.device || "Metal")}</b>`
-    : `<span class="warnc">No usable GPU here (${esc(gi.why || "unknown")}): use the mesh method on this computer.</span>`;
+  const opencl = (S.proj.voxel || {}).backend === "opencl", oi = openclInfo();
+  $("#voxSolver").innerHTML = opencl ? (oi.available ? `Voxel grid on <b>OpenCL ${esc(oi.type || "device")}: ${esc(oi.device || "")}</b>` : `<span class="warnc">OpenCL unavailable: ${esc(oi.why || "install the voxel-opencl extra and a CPU runtime or GPU OpenCL driver")}</span>`)
+    : gi.available ? `Voxel grid on the GPU: <b>${esc(gi.device || "Metal")}</b>`
+      : `<span class="warnc">No usable GPU here (${esc(gi.why || "unknown")}). Choose OpenCL in Board › Method if an OpenCL CPU or GPU is available.</span>`;
   renderSolverEngine();
   const tol = (S.proj.solver || {}).linear_tolerance;
   $("#linTol").value = ["1e-8", "1e-7", "1e-9", "1e-10"].find((v) => tol !== undefined && tol !== null && tol !== "auto" && Number(v) === Number(tol)) || "auto";
@@ -2121,9 +2152,9 @@ const STUDY_HINT = {
   sweep: "Solves the case, then once per value of one setting: every source's Tmax against it.",
 };
 const STUDY_HINT_VOXEL = {
-  coupling: "Solves the case, then the case made linear at its temperatures (natural h and radiation frozen there) once with no power and once per heat source at 1 W, on the same grid and GPU set-up: each source's self heating and how much it heats the others (K/W), and instant what-if powers in Results.",
+  coupling: "Solves the case, then the case made linear at its temperatures (natural h and radiation frozen there) once with no power and once per heat source at 1 W, on the same grid and backend set-up: each source's self heating and how much it heats the others (K/W), and instant what-if powers in Results.",
   network: "Solves the case, then once per heat source at 1 W on the same grid: a junction → case → solder → PCB → ambient resistance ladder for each source, from the exact heat across each cell face (the same solves also give the coupling matrix).",
-  sweep: "Solves the case, then once per value of one setting, each a full solve on the GPU: every source's Tmax against it.",
+  sweep: "Solves the case, then once per value of one setting, each a full solve on the selected backend: every source's Tmax against it.",
 };
 async function renderSweepRows(st) {
   let pars = [];
@@ -2152,7 +2183,7 @@ async function renderStudy() {
     b.title = "";
     b.onclick = () => { st.type = b.dataset.t; changed(); renderStudy(); };
   });
-  if (vx) {           // the voxel method: every study on the GPU; with the air simulated, the general solve only
+  if (vx) {           // the voxel method: every study on the chosen backend; with air, the general solve only
     const air_ = airOn();
     $$("#studySeg button").forEach((b) => {
       b.disabled = air_ && b.dataset.t !== "general";
@@ -2175,17 +2206,17 @@ async function renderStudy() {
         ? "Not with the air simulated yet (Boundary conditions › Airflow): untick it to run with the air."
         : "Not with the air simulated yet (Boundary conditions › Airflow).";
     }
-    const still_ = air_ && airMode() === "still";
-    $("#solveBtn").textContent = !air_ ? (gc ? "Run with the grid check on the GPU" : "Run on the GPU") : still_ ? "Run in still air on the GPU" : "Run with the fan on the GPU";
+    const still_ = air_ && airMode() === "still", device_ = (S.proj.voxel || {}).backend === "opencl" ? `OpenCL ${openclInfo().type || "device"}` : "GPU";
+    $("#solveBtn").textContent = !air_ ? (gc ? `Run with the grid check on the ${device_}` : `Run on the ${device_}`) : still_ ? `Run in still air on the ${device_}` : `Run with the fan on the ${device_}`;
     if (!S.polling) $("#solveBtn").disabled = voxNoGpu();
-    $("#solveBtn").title = voxNoGpu() ? "no usable GPU on this computer (Solver above): use the mesh method here" : "";
+    $("#solveBtn").title = voxNoGpu() ? "The selected compute device is unavailable. See Solver above for installation details." : "";
     if (st.type === "sweep" && !air_) await renderSweepRows(st);
     const extra = { general: 0, coupling: n, network: n, sweep: ((st.sweep && st.sweep.values) || []).length }[st.type] || 0;
     $("#runPlan").textContent = air_
-      ? `makes the grid with a box of air around the board, then iterates the air's flow on the GPU, solving board and air temperatures every ${(S.proj.voxel || {}).check_every || 20} iterations until the parts' temperatures settle (minutes)`
+      ? `makes the grid with a box of air around the board, then iterates the air's flow on the ${device_}, solving board and air temperatures every ${(S.proj.voxel || {}).check_every || 20} iterations until the parts' temperatures settle (minutes)`
       : gc ? `solves on the project's grid, then on finer grids (cell sizes × 0.71 a pass, about 2.8 × the cells) until every source's Tmax settles, up to ${S.proj.solver.adapt.passes || 3} refinement passes`
-      : "makes the grid, then solves on the GPU, again for natural convection and radiation until they settle (seconds to a minute)" +
-        (st.type === "coupling" || st.type === "network" ? `; then the case linearised at its temperatures, one GPU solve with no power and one per heat source at 1 W (${extra}), on the same grid`
+      : `makes the grid, then solves on the ${device_}, again for natural convection and radiation until they settle (seconds to a minute)` +
+        (st.type === "coupling" || st.type === "network" ? `; then the case linearised at its temperatures, one ${device_} solve with no power and one per heat source at 1 W (${extra}), on the same grid`
           : st.type === "sweep" ? `; then one full solve per value (${extra})` : "");
     return;
   }
@@ -2246,7 +2277,10 @@ async function startJob(stage) {
   setRunning(true);
 }
 // a voxel project on a computer whose GPU the voxel method can't use: the run is refused, so Run is off
-const voxNoGpu = () => isVoxel() && !!S.env && !!S.env.voxel && S.env.voxel.available === false;
+const voxNoGpu = () => {
+  if (!isVoxel() || !S.env || !S.env.voxel) return false;
+  return (S.proj.voxel || {}).backend === "opencl" ? openclInfo().available !== true : S.env.voxel.available === false;
+};
 function setRunning(on) {
   ["#meshBtn", "#solveBtn", "#allBtn", "#readModels", "#gvCheckBtn"].forEach((s) => { if ($(s)) $(s).disabled = on; });
   if ($("#solveBtn") && voxNoGpu()) $("#solveBtn").disabled = true;
@@ -2459,7 +2493,7 @@ function renderAirResultVoxel(r, a, st, inl, conv, rad, card) {
     hist.map((h) => `<tr><td>${h.it}</td><td>${h.res == null ? "–" : Number(h.res).toExponential(1)}</td>${show.map((k) => `<td>${fmt(h["T_" + k], 2)}</td>`).join("")}</tr>`).join("") + `</table></details>` : "") +
   `<table class="data"><tr><th>Face</th><th>Into the air W</th><th>Radiation W</th><th>h W/m²K</th><th>Mean T °C</th></tr>` +
     (a.faces || []).map((f) => `<tr><td>${esc(f.name)}</td><td>${fmt(f.conv_W, 3)}</td><td>${fmt(f.rad_W, 3)}</td><td>${f.h_W_m2K == null ? "–" : fmt(f.h_W_m2K, 1)}</td><td>${fmt(f.T_mean_C, 1)}</td></tr>`).join("") + `</table>` +
-  `<p class="hint">Board, parts and air were solved together on one voxel grid on the GPU: the steady flow iterated, and every ${(r.voxel || {}).check_every || 20} iterations the board's and the air's temperatures solved on it${buoy ? " (with buoyancy, the air's temperature fed back into the flow, relaxed)" : ""}, until the parts' temperatures ${sway ? "swayed around a mean" : "settled (4 checks within 0.1 K)"}. ` +
+  `<p class="hint">Board, parts and air were solved together on one voxel grid: the steady flow iterated, and every ${(r.voxel || {}).check_every || 20} iterations the board's and the air's temperatures solved on it${buoy ? " (with buoyancy, the air's temperature fed back into the flow, relaxed)" : ""}, until the parts' temperatures ${sway ? "swayed around a mean" : "settled (4 checks within 0.1 K)"}. ` +
     `h per face: the heat into the air over its area and its mean temperature above the inlet air (${fmt(a.T_in_C, 1)} °C); the h view (3D) shows it per cell face. ` +
     `On the 4-layer buck DC-DC board, against the mesh method's airflow simulation, Q2 and U1 read within about 1.4 K either way, but Q1 and L4 read 1.0–2.9 K cooler (not explained yet).` +
     (r.air_view ? ` · <a href="#" id="airShow3d">show the air in 3D ›</a>` : "") + `</p>`;
@@ -2594,7 +2628,7 @@ async function loadResult(name) {
     ["Power in", `${fmt(r.power_in_W, 3)} W`],
     ["Energy balance", r.energy_error_pct === null ? "–" : `${r.energy_error_pct >= 0 ? "+" : ""}${fmt(r.energy_error_pct, r.energy_from === "elmer" ? 2 : 1)} %`],
     r.method === "voxel" ? ["Grid", r.airflow ? `${(r.cells / 1e6).toFixed(2)} M cells with the air` : `${(r.active_cells / 1e3).toFixed(0)}k cells`] : ["Mesh", `${(r.elements / 1e3).toFixed(0)}k tets`],
-    ["Solver", r.method === "voxel" ? `Voxel (GPU${r.gpu ? ", " + (r.gpu === "metal" ? "Metal" : r.gpu) : ""})`
+    ["Solver", r.method === "voxel" ? r.gpu === "opencl" ? "Voxel (OpenCL)" : `Voxel (${r.gpu === "cpu" ? "CPU" : "GPU"}${r.gpu && r.gpu !== "cpu" ? ", " + (r.gpu === "metal" ? "Metal" : r.gpu) : ""})`
       : r.engine === "own" ? `SPARTA${r.own_backend ? " (" + r.own_backend + ")" : ""}` : "Elmer"],
   ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join("");
   $("#srcTable").innerHTML = `<tr><th>Source</th><th>Power W</th><th>T max °C</th><th>Rise K</th><th>Rth K/W</th></tr>` +
