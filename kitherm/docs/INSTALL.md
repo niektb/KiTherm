@@ -43,7 +43,7 @@ board or thermal project.
 The extra installs CuPy and its CUDA 13 runtime components. You still need a
 working NVIDIA driver. Start KiTherm from that same environment; on Windows
 and Linux it selects CUDA automatically when available. Choose *Board › Method
-› Voxel Grid (GPU)* for a CUDA solve. To check the device KiTherm sees,
+› Voxel Grid (Metal/CUDA)* for a CUDA solve. To check the device KiTherm sees,
 run:
 
 ```powershell
@@ -68,8 +68,7 @@ or changing the runtime; on Windows, open a new terminal if PATH or runtime
 environment variables changed.
 
 Choose *Board › Method › Voxel Grid (OpenCL)*, then select the CPU or GPU
-in **OpenCL device**. Automatic prefers an AMD/Intel GPU, then a CPU, then
-another GPU. An NVIDIA GPU can continue to use *Voxel Grid (GPU)* with CUDA.
+in **OpenCL device**. Automatic prefers a supported GPU (including NVIDIA), then a CPU. An NVIDIA GPU can continue to use *Voxel Grid (Metal/CUDA)* with CUDA.
 The Solve step displays the selected device. The `gpu_info()` command above
 reports `opencl_available`, `opencl_devices` and the automatic device choice.
 Grid generation and solver setup use the CPU for every backend; OpenCL
@@ -447,10 +446,10 @@ python -m pip install psutil
 
 More help, and how each step works, is in the README.
 
-OpenCL Voxel (CPU or AMD/Intel GPU): install `python -m pip install -e ".[voxel-opencl]"`,
+OpenCL Voxel (CPU or supported GPU, including NVIDIA): install `python -m pip install -e ".[voxel-opencl]"`,
 then install a runtime for the target device. GPU OpenCL support comes from the
 vendor's graphics driver; CPU execution requires a CPU OpenCL runtime that supports
 your processor and OS. PyOpenCL alone does not provide a runtime. See
 [PyOpenCL installation](https://documen.tician.de/pyopencl/misc.html) for runtime
 options. Select **Voxel Grid (OpenCL)** under Board > Method and choose the device.
-Use **Voxel Grid (GPU)** for the existing NVIDIA CUDA path.
+Use **Voxel Grid (Metal/CUDA)** for the existing NVIDIA CUDA path.

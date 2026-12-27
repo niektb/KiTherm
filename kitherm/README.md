@@ -1968,11 +1968,11 @@ What it needs and what it does not do yet:
 - **A supported compute device:** Apple Silicon (Metal), NVIDIA (CUDA,
   `voxel-cuda` extra), or a CPU/AMD/Intel GPU through OpenCL (`voxel-opencl`
   extra plus a runtime for that device). In *Board › Method*, **Voxel Grid
-  (GPU)** uses Metal or CUDA; **Voxel Grid (OpenCL)** provides a device
+  (Metal/CUDA)** uses Metal or CUDA; **Voxel Grid (OpenCL)** provides a device
   selector. CPU execution requires a CPU OpenCL runtime. The Solve step
   names the selected device and explains missing dependencies.
-  Automatic OpenCL selection prefers an AMD/Intel GPU, then a CPU, then
-  another GPU; select the CPU explicitly to test it. Grid generation and
+  Automatic OpenCL selection prefers a supported GPU (including NVIDIA),
+  then a CPU; select the CPU explicitly to test it. Grid generation and
   solver setup run on the CPU, and solver iterations run on the selected
   device. Board-only and simulated-airflow solves use the same backends.
   See [installation](docs/INSTALL.md) and the [OpenCL details](voxel/README.md#opencl-cpu-and-gpu-backend),

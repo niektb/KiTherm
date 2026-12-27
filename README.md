@@ -109,10 +109,10 @@ every setting: only a new run is needed.
 | Cell or element size | *Auto all sizes*, or the adaptive mesh | automatic, from the narrowest copper next to each heat source; *Check this cell size* |
 | Not yet | | the KiCad (kicad-cli) copper; with the air simulated, the coupling matrix, thermal network, sweep, grid check and heat paths |
 
-Choose **Voxel Grid (GPU)** for Metal or CUDA, or **Voxel Grid (OpenCL)**
+Choose **Voxel Grid (Metal/CUDA)** for Metal or CUDA, or **Voxel Grid (OpenCL)**
 for a CPU or AMD/Intel GPU. Both support board-only and simulated-airflow
 solves. OpenCL's device selector lets you choose the CPU explicitly;
-Automatic prefers an AMD/Intel GPU, then a CPU, then another GPU. Performance
+Automatic prefers a supported GPU (including NVIDIA), then a CPU. Performance
 depends on the device and grid size; the timings above were measured on an
 Apple M4. Use the mesh for features the voxel method doesn't yet support
 (the last row), and as a second opinion on a design you are about to sign off.

@@ -40,15 +40,14 @@ def device_info(device, index, cl):
 
 
 def select_device(found, cl, requested=None):
-    """Prefer AMD/Intel GPUs, then CPUs, with NVIDIA retained for explicit testing."""
+    """Prefer any supported GPU, then a CPU, in runtime enumeration order."""
     if not found:
         raise RuntimeError("no OpenCL CPU or GPU with a compiler found")
     if requested in (None, "auto"):
         requested = os.environ.get("KITHERM_OPENCL_DEVICE", "auto")
     if requested == "auto":
         return min(range(len(found)), key=lambda i:
-                   (0 if found[i].type & cl.device_type.GPU and "nvidia" not in found[i].vendor.lower()
-                    else 1 if found[i].type & cl.device_type.CPU else 2, i))
+                   (0 if found[i].type & cl.device_type.GPU else 1, i))
     if isinstance(requested, bool) or str(requested) != str(int(requested)):
         raise ValueError("OpenCL device must be 'auto' or a device index")
     index = int(requested)

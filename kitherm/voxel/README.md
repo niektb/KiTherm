@@ -259,8 +259,8 @@ install a CPU OpenCL runtime that supports the processor and operating system
 available). A graphics driver alone does not necessarily expose the CPU.
 
 Choose **Voxel Grid (OpenCL)** in Board > Method, then pick the CPU or GPU from
-the **OpenCL device** dropdown. Automatic prefers non-NVIDIA GPUs, then CPUs,
-then any remaining GPU. The existing **Voxel Grid (GPU)** option continues to
+the **OpenCL device** dropdown. Automatic prefers any supported GPU (including NVIDIA), then a CPU.
+Among GPUs, the first device in runtime enumeration order is used. The existing **Voxel Grid (Metal/CUDA)** option continues to
 use CUDA on NVIDIA and Metal on macOS.
 
 For scripted runs, set `voxel.backend` to `"opencl"` and optionally

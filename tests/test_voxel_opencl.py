@@ -111,16 +111,18 @@ def test_discover_cpu_and_gpu_despite_broken_platform():
     assert devices(cl) == [cpu, gpu]
 
 
-def test_opencl_default_prioritizes_target_hardware(monkeypatch):
+def test_opencl_default_prioritizes_any_gpu(monkeypatch):
     from types import SimpleNamespace
     from kitherm.voxel.opencl import select_device
     monkeypatch.delenv("KITHERM_OPENCL_DEVICE", raising=False)
     cl = SimpleNamespace(device_type=SimpleNamespace(CPU=2, GPU=4))
     nv, cpu = _cl_device(4, "NVIDIA"), _cl_device(2, "CPU")
-    assert select_device([nv, cpu], cl) == 1
+    assert select_device([nv, cpu], cl) == 0
+    assert select_device([cpu, nv], cl) == 1
     for vendor in ("Intel", "AMD"):
         gpu = _cl_device(4, vendor)
-        assert select_device([nv, cpu, gpu], cl) == 2
+        assert select_device([nv, cpu, gpu], cl) == 0
+        assert select_device([cpu, gpu, nv], cl) == 1
         assert select_device([nv, cpu, gpu], cl, 1) == 1
     assert select_device([cpu], cl) == 0
     assert select_device([nv], cl) == 0
