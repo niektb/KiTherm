@@ -828,21 +828,22 @@ class Case:
                     T_min=float(self.temp.min()), T_max=float(self.temp.max()))
 
     def slice_view(self, axis="x", pos=None):
-        """Vertical section. axis 'x': plane at board y = pos, section in (x, z);
-        axis 'y': plane at board x = pos, section in (y, z)."""
+        """Vertical section: x is the plane at board y=pos; y is the plane at x=pos."""
         if axis == "x":
-            c = 1
-            val = self.cy - pos if pos is not None else 0.0
+            c, val = 1, (self.cy - pos if pos is not None else 0.0)
+            section_axes = (0, 2)
+        elif axis == "y":
+            c, val = 0, (pos - self.cx if pos is not None else 0.0)
+            section_axes = (1, 2)
         else:
-            c = 0
-            val = (pos - self.cx) if pos is not None else 0.0
+            raise ValueError(f"unknown cross-section axis {axis!r}")
         val += 1e-6                              # keep the plane off node layers
         P = self.X[self.T]                       # (n, 4, 3)
         d = P[:, :, c] - val
         cross = (d.min(axis=1) < 0) & (d.max(axis=1) > 0)
         P, d, tt = P[cross], d[cross], self.temp[self.T[cross]]
         edges = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
-        h = 1 - c                                # horizontal coordinate index in the section
+        h, v = section_axes
         polys, temps = [], []
         for i in range(len(P)):
             pts, ts = [], []
@@ -851,7 +852,7 @@ class Case:
                 if (da < 0) != (db < 0):
                     t = da / (da - db)
                     p = P[i, a] + t * (P[i, b] - P[i, a])
-                    pts.append((p[h], p[2]))
+                    pts.append((p[h], p[v]))
                     ts.append(tt[i, a] + t * (tt[i, b] - tt[i, a]))
             if len(pts) < 3:
                 continue

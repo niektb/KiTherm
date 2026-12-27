@@ -66,8 +66,8 @@ window.KT_ZOOM = (() => {
 
 const S = {
   env: null, data: null, proj: null, path: null, step: 1, side: "top",
-  activeBc: 0, view: "top", sliceAx: "x", jobSince: 0, polling: null,
-  result: null, viewData: null, saveTimer: null, tempPalette: "inferno",
+  activeBc: 0, view: "3d", sliceAx: "x", jobSince: 0, polling: null,
+  result: null, viewData: null, viewRequest: 0, saveTimer: null, tempPalette: "inferno",
 };
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2821,10 +2821,26 @@ async function load3dResult(refit = false) {
     refit = !keepView;               // T <-> h on the same case: keep the camera
   }
   const g = V.resultsScene(S.res3d.buffer, { zScale: parseFloat($("#r3dZ").value) || 1, palette: S.tempPalette });
+  const probeList = window.pointProbesFor3D?.() || [];
+  if (probeList.length) {
+    g.children[0]?.geometry?.computeBoundingSphere();
+    const radius = g.children[0]?.geometry?.boundingSphere?.radius / 180 || 0.5;
+    probeList.forEach((probe, i) => {
+      const marker = new V.THREE.Mesh(new V.THREE.SphereGeometry(radius, 12, 8),
+        new V.THREE.MeshBasicMaterial({ color: Charts.cat(i), depthTest: false }));
+      marker.position.set(probe.x - g.userData.cx, probe.z * g.userData.zScale, probe.y - g.userData.cy);
+      marker.renderOrder = 20; marker.userData.probeMarker = true; g.add(marker);
+    });
+  }
   const isH = g.userData.head.field === "h";
   $("#r3dPaletteControl").classList.toggle("hidden", isH);
   if (!isH) { const h0 = g.userData.head; const [l, h] = colourRange(h0.T_min, h0.T_max); g.userData.recolor(l, h, S.tempPalette); }
-  const vw = await viewer("v3d7", { opacity: 1, onHover: (hit, x, y) => {
+  const vw = await viewer("v3d7", { opacity: 1, onPointPick: (point) => {
+    const group = viewers.v3d7?._group;
+    if (!group || !window.placeProbeFrom3D) return;
+    window.placeProbeFrom3D(point.x + group.userData.cx, point.z + group.userData.cy,
+      point.y / (group.userData.zScale || 1));
+  }, onHover: (hit, x, y) => {
     const tip = $("#r3dTip");
     if (!hit) { tip.classList.add("hidden"); colorBarMark("main", null); return; }
     tip.classList.remove("hidden");
@@ -2883,6 +2899,7 @@ async function load3dResult(refit = false) {
   }
 }
 async function loadView() {
+  const request = ++S.viewRequest;
   const name = $("#caseSel").value;
   const is3d = S.view === "3d" || S.view === "h";
   if (!is3d) $$(".rangectl").forEach((e) => e.classList.remove("hidden"));
@@ -2897,11 +2914,19 @@ async function loadView() {
     const f = fpByRef($("#sliceSrc").value);
     if (!f) return;
     const [, , cx, cy] = boxDims(f.box);
-    q.kind = "slice"; q.axis = S.sliceAx; q.pos = S.sliceAx === "x" ? cy : cx;
+    const off = parseFloat($("#sliceOffset").value) || 0;
+    q.kind = "slice"; q.axis = S.sliceAx;
+    q.pos = (S.sliceAx === "x" ? cy : cx) + off;
   }
   $("#sliceCtl").classList.toggle("hidden", S.view !== "slice");
-  try { S.viewData = await api("view", undefined, q); } catch (e) { alert(e.message); return; }
-  drawMap();
+  $("#sliceZScaleCtl").classList.toggle("hidden", S.view !== "slice");
+  let data;
+  try { data = await api("view", undefined, q); } catch (e) { if (request === S.viewRequest) alert(e.message); return; }
+  if (request !== S.viewRequest || S.view === "3d" || S.view === "h") return;
+  S.viewData = data;
+  // The result panel may just have become visible. Wait until the browser has
+  // applied its new dimensions before sizing and painting the canvas.
+  requestAnimationFrame(() => { if (request === S.viewRequest) drawMap(); });
 }
 
 function cmap(t) { return `rgb(${S.V3.temperatureColor(t, S.tempPalette).map(Math.round).join(",")})`; }
@@ -2920,6 +2945,11 @@ function drawMap() {
   const T = v.T.flat ? v.T.flat() : v.T;
   let lo = Infinity, hi = -Infinity;
   for (const t of T) { if (t === null) continue; if (t < lo) lo = t; if (t > hi) hi = t; }
+  // Empty slices have no samples; use the finite case limits in their legend.
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    lo = Number.isFinite(+v.T_min) ? +v.T_min : 0;
+    hi = Number.isFinite(+v.T_max) ? +v.T_max : lo + 1;
+  }
   if (hi - lo < 1e-9) hi = lo + 1e-9;
   let cmapUsed = cmap;
   if (diff) {                    // diverging, centred on 0
@@ -2930,6 +2960,15 @@ function drawMap() {
   } else [lo, hi] = colourRange(lo, hi);
   $("#lgUnit").textContent = diff ? `K (${AN.compare.other} − ${AN.compare.case})` : "°C";
   $("#lgBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(cmapUsed).join(",")})`;
+  if (S.view === "slice" && !v.polys.length) {
+    S.mapXf = null;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted");
+    ctx.font = `${0.95 * remPx() * dpr}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.fillText("No solved material intersects this plane", cv.width / 2, cv.height / 2);
+    ctx.textAlign = "start";
+    return;
+  }
   // geometry bounds
   let xs = [], ys = [];
   let polys;
@@ -2977,7 +3016,8 @@ function drawMap() {
   } else {
     ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted");
     ctx.font = `${0.8 * remPx() * dpr}px system-ui`;
-    ctx.fillText(`section ${S.sliceAx === "x" ? "along x at y" : "along y at x"} = ${fmt(v.pos, 2)} mm · vertical scale ×${fmt(zs, 1)}`, pad, cv.height - 6 * dpr);
+    ctx.fillText(`section ${S.sliceAx === "x" ? "along x at y" : "along y at x"} = ${fmt(v.pos, 2)} mm · vertical scale ×${fmt(zs, 1)}`,
+      pad, cv.height - 6 * dpr);
   }
   if (typeof anaOverlay === "function") anaOverlay(ctx, S.mapXf);
 }
@@ -3251,12 +3291,23 @@ function wire() {
   $$("#viewSeg button").forEach((b) => (b.onclick = () => { S.view = b.dataset.view; S.viewUser = true; $$("#viewSeg button").forEach((x) => x.classList.toggle("on", x === b)); loadView(); }));
   $$("#sliceAx button").forEach((b) => (b.onclick = () => { S.sliceAx = b.dataset.ax; $$("#sliceAx button").forEach((x) => x.classList.toggle("on", x === b)); loadView(); }));
   $("#sliceSrc").onchange = loadView;
-  $("#zScale").onchange = drawMap;
+  $("#sliceOffset").onchange = loadView;
+  $("#zScale").onchange = (e) => {
+    const n = parseFloat(e.target.value);
+    if (e.target.value.trim() && (!Number.isFinite(n) || n <= 0)) e.target.value = "";
+    drawMap();
+  };
   $("#map").addEventListener("mousemove", mapHover);
   $("#map").addEventListener("mouseleave", () => $("#mapTip").classList.add("hidden"));
   window.addEventListener("resize", () => { if (S.step === 7) drawMap(); });
-  let mapW = 0;
-  new ResizeObserver(() => { const w = $("#mapWrap").clientWidth; if (S.step === 7 && w && w !== mapW) { mapW = w; drawMap(); } }).observe($("#mapWrap"));
+  let mapSize = "";
+  new ResizeObserver(() => {
+    const wrap = $("#mapWrap"), size = `${wrap.clientWidth}x${wrap.clientHeight}`;
+    if (S.step === 7 && wrap.clientWidth && wrap.clientHeight && size !== mapSize) {
+      mapSize = size;
+      requestAnimationFrame(drawMap);
+    }
+  }).observe($("#mapWrap"));
 }
 
 wire();

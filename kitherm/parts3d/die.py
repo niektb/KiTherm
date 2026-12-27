@@ -7,6 +7,7 @@ import math
 
 # ---------------------------------------------------------------- a die inside the package
 DIE_ATTACH_DEFAULT = "Silver epoxy"
+FLIP_CHIP_ATTACH_DEFAULT = "Flip-chip bumps + underfill (effective)"
 
 
 def _rows_bbox(gmsh, vols):
@@ -108,7 +109,22 @@ def die_box(rows_bb: dict, host: str, d: dict) -> dict:
     cy = 0.5 * (hb[1] + hb[4]) + float(d.get("dy") or 0)
     zmid = 0.5 * (hb[2] + hb[5])
     z0, note = None, ""
-    if (d.get("on") or "pad") == "pad":
+    if d.get("on") == "substrate":
+        sub = rows_bb.get("substrate")
+        if not sub:
+            raise ValueError("this die is set to sit on the shared substrate, but no substrate is present")
+        _, sb, sup = sub[:3]
+        top_faces = [z for x0, y0, x1, y1, z in sup if abs(z - sb[5]) < 0.02]
+        if not top_faces:
+            raise ValueError("the shared substrate has no usable top face for this die")
+        cx = 0.5 * (sb[0] + sb[3]) + float(d.get("dx") or 0)
+        cy = 0.5 * (sb[1] + sb[4]) + float(d.get("dy") or 0)
+        z0 = max(top_faces)
+        note = f"on the shared substrate (top at z {z0:.3f} mm)"
+        if cx - w / 2 < sb[0] - 1e-6 or cx + w / 2 > sb[3] + 1e-6 \
+                or cy - l_ / 2 < sb[1] - 1e-6 or cy + l_ / 2 > sb[4] + 1e-6:
+            raise ValueError(f"the die ({w:.2f} × {l_:.2f} mm) extends beyond the shared substrate")
+    elif (d.get("on") or "pad") == "pad":
         best = None
         bx, by = 0.5 * (hb[0] + hb[3]), 0.5 * (hb[1] + hb[4])
         for rid, (nm, _, ups, *_r) in rows_bb.items():
@@ -227,13 +243,20 @@ def add_substrate(gmsh, rows, d: dict):
     hb = _rows_bbox(gmsh, next(r["vols"] for r in rows if r["id"] == host))
     w = float(d.get("w") or 0.8 * (hb[3] - hb[0]))
     l_ = float(d.get("l") or 0.8 * (hb[4] - hb[1]))
-    t = float(d.get("t") or min(0.2, 0.25 * (hb[5] - hb[2])))
-    z = float(d.get("z") if d.get("z") is not None else 0.1)
+    to_bottom = bool(d.get("to_bottom"))
+    if to_bottom:
+        z0 = hb[2]
+        t = float(d.get("top_z") if d.get("top_z") is not None else min(0.3, hb[5] - hb[2]))
+    else:
+        t = float(d.get("t") or min(0.2, 0.25 * (hb[5] - hb[2])))
+        z = float(d.get("z") if d.get("z") is not None else 0.1)
+        z0 = hb[2] + z
     cx = 0.5 * (hb[0] + hb[3]) + float(d.get("dx") or 0)
     cy = 0.5 * (hb[1] + hb[4]) + float(d.get("dy") or 0)
-    x0, y0, z0 = cx - w / 2, cy - l_ / 2, hb[2] + z
+    x0, y0 = cx - w / 2, cy - l_ / 2
     if min(w, l_, t) <= 0 or x0 < hb[0] - 1e-6 or x0 + w > hb[3] + 1e-6 \
-            or y0 < hb[1] - 1e-6 or y0 + l_ > hb[4] + 1e-6 or z0 < hb[2] - 1e-6 or z0 + t > hb[5] - 1e-6:
+            or y0 < hb[1] - 1e-6 or y0 + l_ > hb[4] + 1e-6 \
+            or z0 < hb[2] - 1e-6 or z0 + t > hb[5] - 1e-6:
         raise ValueError(f"the substrate ({w:.2f} × {l_:.2f} × {t:.3f} mm) does not fit inside "
                          f"'{next(r['name'] for r in rows if r['id'] == host)}'")
     sub = occ.addBox(x0, y0, z0, w, l_, t)
@@ -309,6 +332,30 @@ def add_die(gmsh, rows, d: dict, ident: str = "die"):
     if tab:
         g = _die_inside(gmsh, g, host_vols, d, bbs[host][0])
     die, att, lo, hi = _die_boxes(occ, g)
+    die_name = str(d.get("name") or ident).strip() or ident
+    # Optional heat regions partition the silicon die into independent thermal
+    # solids. Coordinates and dimensions are millimetres from the die's lower
+    # x/y/z corner. The remainder keeps the original die id and material.
+    regions = d.get("regions") if isinstance(d.get("regions"), list) else []
+    region_boxes = []
+    for i, region in enumerate(regions, 1):
+        if not isinstance(region, dict):
+            continue
+        rid = str(region.get("id") or f"r{i}")
+        x, y, z = (float(region.get(k) or 0) for k in ("x", "y", "z"))
+        w, l_, t = (float(region.get(k) or 0) for k in ("w", "l", "t"))
+        if min(w, l_, t) <= 0 or min(x, y, z) < 0 or x + w > g["w"] + 1e-6 \
+                or y + l_ > g["l"] + 1e-6 or z + t > g["t"] + 1e-6:
+            raise ValueError(f"heat region '{region.get('name') or rid}' must be a positive-size box inside {die_name}")
+        for prev in region_boxes:
+            if (x < prev[0] + prev[3] - 1e-9 and x + w > prev[0] + 1e-9
+                    and y < prev[1] + prev[4] - 1e-9 and y + l_ > prev[1] + 1e-9
+                    and z < prev[2] + prev[5] - 1e-9 and z + t > prev[2] + 1e-9):
+                raise ValueError("heat regions in a die must not overlap")
+        region_boxes.append((x, y, z, w, l_, t, rid, str(region.get("name") or f"Region {i}")))
+    # Keep the stable identifier separate from the user-facing name. The id
+    # is used to carry power/material settings across rebuilds; the name is
+    # what the solids table and 3D view should show for each generated die.
     tools = [(3, die)] + ([(3, att)] if att else [])
     out = []
     for r in rows:
@@ -322,11 +369,37 @@ def add_die(gmsh, rows, d: dict, ident: str = "die"):
         if r["vols"]:
             out.append(r)
     occ.synchronize()
-    out.append(dict(id=ident, name=f"{ident} (added)", rgb=[70, 70, 90], vols=[die], src_solid=None, split_colour=None,
-                    added="die", host=host, place=g["note"], size=[round(g["w"], 4), round(g["l"], 4), round(g["t"], 4)],
-                    on=d.get("on") or "pad", die_id=ident))
+    die_vols = [die]
+    if region_boxes:
+        tools_regions = []
+        for x, y, z, w, l_, t, rid, name in region_boxes:
+            if g.get("axis") is None:
+                x0, y0 = g["cx"] - g["w"] / 2, g["cy"] - g["l"] / 2
+                tag = occ.addBox(x0 + x, y0 + y, g["z0"] + g["at"] + z, w, l_, t)
+            else:
+                ax, sgn, c = g["axis"], g["sgn"], g["c"]
+                ou = 1 - ax
+                lo, hi = [0.0] * 3, [0.0] * 3
+                lo[ou], hi[ou] = g["cx"] - g["w"] / 2 + x, g["cx"] - g["w"] / 2 + x + w
+                lo[2], hi[2] = g["cy"] - g["l"] / 2 + y, g["cy"] - g["l"] / 2 + y + l_
+                lo[ax], hi[ax] = sorted((c + sgn * (g["at"] + z), c + sgn * (g["at"] + z + t)))
+                tag = occ.addBox(*lo, *[hi[k] - lo[k] for k in range(3)])
+            tools_regions.append((rid, name, tag))
+        occ.synchronize()
+        rem, _ = occ.cut([(3, die)], [(3, tag) for _, _, tag in tools_regions], removeObject=True, removeTool=False)
+        occ.synchronize()
+        die_vols = sorted(tag for dim, tag in rem if dim == 3)
+        for rid, name, tag in tools_regions:
+            out.append(dict(id=f"{ident}_region_{rid}", name=f"{die_name}: {name}", rgb=[210, 90, 50], vols=[tag],
+                            src_solid=None, split_colour=None, added="die_region", host=host, die_id=ident,
+                            region_id=rid, place=f"inside {die_name}"))
+    if die_vols:
+        out.append(dict(id=ident, name=f"{die_name} (added)", rgb=[70, 70, 90], vols=die_vols, src_solid=None, split_colour=None,
+                        added="die", host=host, place=g["note"], size=[round(g["w"], 4), round(g["l"], 4), round(g["t"], 4)],
+                        on=d.get("on") or "pad", die_id=ident))
     if att:
-        out.append(dict(id=f"{ident}_attach", name=f"{ident} attach (added)", rgb=[200, 200, 205], vols=[att], src_solid=None,
-                        split_colour=None, added="attach", attach_mat=d.get("attach_mat") or DIE_ATTACH_DEFAULT,
+        out.append(dict(id=f"{ident}_attach", name=f"{die_name} attach (added)", rgb=[200, 200, 205], vols=[att], src_solid=None,
+                        split_colour=None, added="attach", attach_mat=d.get("attach_mat") or
+                        (FLIP_CHIP_ATTACH_DEFAULT if d.get("flip_chip") else DIE_ATTACH_DEFAULT),
                         die_id=ident))
     return out

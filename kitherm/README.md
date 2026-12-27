@@ -1289,6 +1289,10 @@ for the whole app, not one board:
    - **Line profiles:** click two points on the Top / Bottom map or on a
      cross-section. The temperature along the line is plotted, with several
      lines allowed and CSV export.
+   - **Point temperature probes:** place named probes on a cross-section to
+     sample the solved temperature at specific 3D locations, including inside
+     a package or die. Probe coordinates and readings are saved with the case;
+     a location outside the model is reported as outside.
    - **Component temperatures:** the board temperature under every footprint,
      sortable, with a threshold that flags hot parts. Click a row to outline
      the part on the map. It also shows a histogram of board area by
@@ -2164,12 +2168,20 @@ board, KiCad's HTSSOP-28 model split by colour plus the study's die
 against 21.0 K/W (+1.1 %) for the study's hand-built package (its pad is
 2.85 × 5.4 mm, KiCad's 3.4 × 9.5 mm; measured 25.5).
 
-A shared virtual substrate can be added before the dies. `body_model.split["substrate"]`
+A shared virtual substrate can be added before the dies. Dies set to sit on the
+exposed pad automatically switch to the substrate when it is added, and their
+attach layer is placed on the substrate's top face. `body_model.split["substrate"]`
 stores its width, length, thickness, height above the package body's bottom,
 and x/y offsets in millimetres. It is inserted as its own solid and its top
 face becomes the support surface for dies placed above it. Set its material
 and conductivity in the Solids table; the UI starts with FR4 as a convenient
-editable default.
+editable default. The *Extend substrate to host body's bottom* option keeps
+the substrate's top face in place and extends its lower face to the bottom
+of its host solid, following the same vertical reference used for a die
+without an exposed pad beneath it. Pin and lead solids do not change this
+reference. Its `to_bottom` flag and `top_z` height above the host bottom are
+stored in the split settings; turn the option off to return to a manually set
+thickness and height above the host body's bottom.
 
 A package with several dies can also be represented directly by multiple
 STEP solids: assign each die solid the *source* role, its own power, and a
@@ -2181,6 +2193,24 @@ fields as the single `split["die"]` setting. Each entry can set an `id`
 `<id>` and `<id>_attach`. This allows each die to have independent geometry,
 material and power in the Solids table. Existing single-die projects remain
 valid.
+
+Each virtual die has an *Attach material* selector. Choose *Flip-chip bumps +
+underfill (effective)* to use one equivalent, non-directional thermal layer
+between the die and its support. Its default conductivity is 2.0 W/mK; change
+it in the Solids table to match the package. This homogenized layer represents
+the combined bump and underfill path and does not model individual bumps or
+their layout. New dies default to silver epoxy.
+
+A die can also contain rectangular *heat regions* for non-uniform dissipation.
+Add regions in the die controls and set each region's power in the Solids
+table. Regions are silicon solids carved out of the parent die, so the mesh
+keeps their boundaries and can assign each a separate heat load. Coordinates
+and sizes are in millimetres from the die's lower x/y/z corner. Regions must
+fit inside the die and cannot overlap; uncovered volume remains the parent die.
+The parent die keeps its existing power when regions are added, and each new
+region starts at 0 W so the total does not change until you assign it power.
+A point temperature probe is the better model for a sensor that does not
+occupy a meaningful volume.
 
 **Through-hole parts.** Their leads go through the plated holes; where a
 lead and a hole overlap, the lead takes the space, and the rest of the hole

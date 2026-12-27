@@ -17,7 +17,7 @@ export const LAYER_COLORS = ["#d97706", "#7c3aed", "#16a34a", "#db2777", "#0891b
 export const layerColor = (i) => LAYER_COLORS[Math.max(0, i) % LAYER_COLORS.length];
 
 // ------------------------------------------------------------------ viewer
-export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.8 } = {}) {
+export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaultOpacity = 0.8 } = {}) {
   el.innerHTML = "";
   el.style.position = "relative";
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -239,13 +239,19 @@ export function createViewer(el, { onPick, onHover, opacity: defaultOpacity = 0.
   let down = null;
   renderer.domElement.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY]));
   renderer.domElement.addEventListener("pointerup", (e) => {
-    if (!down || !onPick || !content) return;
+    if (!down || (!onPick && !onPointPick) || !content) return;
     if (Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-    const hit = ray.intersectObject(content, true).find((h) => h.object.userData.ref);
-    if (hit) onPick(hit.object.userData.ref);
+    const hits = ray.intersectObject(content, true);
+    if (onPointPick) {
+      const hit = hits.find((h) => h.object.isMesh && h.face && h.object.userData.hover &&
+        !h.object.userData.air && !h.object.userData.probeMarker);
+      if (hit) onPointPick(hit.point.clone(), hit.object, hit);
+    }
+    const hit = hits.find((h) => h.object.userData.ref);
+    if (hit && onPick) onPick(hit.object.userData.ref, hit.point.clone(), hit);
   });
 
   // hover: raycast at most once per frame, report the hit to onHover

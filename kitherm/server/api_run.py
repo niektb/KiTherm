@@ -132,6 +132,8 @@ class RunApi:
             return analysis.whatif(proj, case, body.get("powers") or {})
         if kind == "profile":
             return analysis.profile(proj, case, body.get("lines") or [])
+        if kind == "probes":
+            return analysis.point_probes(proj, case, body.get("probes") or [])
         if kind == "components":
             return analysis.components(proj, case)
         if kind == "compare":
@@ -177,4 +179,5 @@ class RunApi:
         kind = q.get("kind", "top")
         if kind in ("top", "bottom"):
             return c.surface_view(kind)
-        return c.slice_view(q.get("axis", "x"), float(q["pos"]) if q.get("pos") else None)
+        pos = q.get("pos")
+        return c.slice_view(q.get("axis", "x"), float(pos) if pos is not None else None)
