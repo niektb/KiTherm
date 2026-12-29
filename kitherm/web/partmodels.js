@@ -25,6 +25,8 @@ function pmSolidColours(rows, mode = S.pmColour) {
       : r.role === "ignore" ? "#94a3b8" : PM_DISTINCT[k++ % PM_DISTINCT.length];
     for (const m of g.members) out[m.id] = c;
   }
+  const ref = S.proj?.sources?.find(s => s.body_model?.solids === rows)?.ref || S.pmRef;
+  for (const r of S.pmInfo[ref]?.rows || []) if (r.overlaps?.length) out[r.id] = "#ef4444";
   return out;
 }
 // explode layers: the solids of one table group move together
@@ -43,6 +45,7 @@ function pmStatus(s) {
   if (!bm || bm.enabled === false) return ["box", "box"];
   if (!(bm.solids || []).length) return ["todo", "not set up"];
   const info = S.pmInfo[s.ref];
+  if (info?.rows?.some(r => r.overlaps?.length)) return ["review", "dies or heat regions overlap"];
   if (info && info.ok && (info.key !== bm.key || info.rows.some((r) => !bm.solids.find((x) => x.id === r.id)))) return ["review", "needs review"];
   return ["ok", `3D model · ${fmt(pmTotal(bm), 3)} W`];
 }
@@ -353,6 +356,55 @@ function pmDies(bm) {
   const sp = bm.split || {};
   return Array.isArray(sp.dies) ? sp.dies : (sp.die ? [{ id: "die", ...sp.die }] : []);
 }
+function pmRegionConflicts(regions) {
+  const conflicts = {};
+  regions.forEach((a, i) => regions.slice(i + 1).forEach((b, j) => {
+    if ([['x', 'w'], ['y', 'l'], ['z', 't']].every(([p, size]) =>
+      +(a[p] || 0) < +(b[p] || 0) + +b[size] - 1e-9 && +(b[p] || 0) < +(a[p] || 0) + +a[size] - 1e-9)) {
+      (conflicts[a.id] ||= []).push(b.name || `Region ${i + j + 2}`);
+      (conflicts[b.id] ||= []).push(a.name || `Region ${i + 1}`);
+    }
+  }));
+  return conflicts;
+}
+function pmNewDie(dies, info, id, name) {
+  const existing = info.rows.filter(r => r.added === "die");
+  const base = dies.find(d => d.id === S.pmDieSelected) || dies[0];
+  const resolved = existing.find(r => r.die_id === base?.id);
+  if (!base) {
+    const host = info.rows.filter(r => !r.added).sort((a, b) => b.volume - a.volume)[0];
+    return {id, name, ...(info.rows.some(r => r.added === "substrate") ? {on: "substrate"} : {}),
+      ...(host ? {w: +((host.bbox[3] - host.bbox[0]) * .35).toFixed(3)} : {})};
+  }
+  const frame = resolved?.placement;
+  if (!frame) return null;
+  // Keep the existing dies, their sizes and heat regions intact. Find a free
+  // rectangle in the resolved offset frame, including off-centre paddles.
+  const next = {id, name, host: resolved.host};
+  for (const k of ['on', 'z', 'attach_t', 'attach_mat', 'flip_chip']) if (base[k] !== undefined) next[k] = base[k];
+  [next.w, next.l, next.t] = resolved.size;
+  const [x0, y0, x1, y1] = frame.bounds, gap = .02;
+  const occupied = existing.filter(r => r.host === resolved.host && (r.on === 'tab') === (resolved.on === 'tab') && r.placement);
+  const xs = [frame.center[0], x0 + next.w / 2 + gap, x1 - next.w / 2 - gap];
+  const ys = [frame.center[1], y0 + next.l / 2 + gap, y1 - next.l / 2 - gap];
+  for (const r of occupied) {
+    xs.push(r.placement.center[0] - (r.size[0] + next.w) / 2 - gap, r.placement.center[0] + (r.size[0] + next.w) / 2 + gap);
+    ys.push(r.placement.center[1] - (r.size[1] + next.l) / 2 - gap, r.placement.center[1] + (r.size[1] + next.l) / 2 + gap);
+  }
+  const candidates = xs.flatMap(x => ys.map(y => [x, y])).sort((a, b) =>
+    Math.hypot(a[0] - frame.center[0], a[1] - frame.center[1]) - Math.hypot(b[0] - frame.center[0], b[1] - frame.center[1]));
+  for (const [x, y] of candidates) {
+    const dx = +(x - frame.origin[0]).toFixed(6), dy = +(y - frame.origin[1]).toFixed(6);
+    const cx = frame.origin[0] + dx, cy = frame.origin[1] + dy;
+    if (cx - next.w / 2 < x0 - 1e-7 || cx + next.w / 2 > x1 + 1e-7 || cy - next.l / 2 < y0 - 1e-7 || cy + next.l / 2 > y1 + 1e-7) continue;
+    if (occupied.some(r => Math.abs(cx - r.placement.center[0]) < (next.w + r.size[0]) / 2 + gap / 2 &&
+      Math.abs(cy - r.placement.center[1]) < (next.l + r.size[1]) / 2 + gap / 2)) continue;
+    return {...next, dx, dy};
+  }
+  // Keep the new die editable even when there is no free rectangle left.
+  return {...next, dx: +(frame.center[0] - frame.origin[0]).toFixed(6),
+    dy: +(frame.center[1] - frame.origin[1]).toFixed(6)};
+}
 function pmRenderDie(s, info) {
   const bm = s.body_model, dies = pmDies(bm);
   if (!dies.some((d) => d.id === S.pmDieSelected)) S.pmDieSelected = dies[0]?.id || "";
@@ -362,9 +414,13 @@ function pmRenderDie(s, info) {
   const attachSolid = d && bm.solids.find((r) => r.id === `${d.id}_attach`);
   const hasSubstrate = info.rows.some((r) => r.added === "substrate");
   const hosts = info.rows.filter((r) => !r.added).sort((a, b) => b.volume - a.volume);
-  const num = (k, v, ph, step = "0.01") => `<input type="number" step="${step}" min="0" data-die="${k}" value="${v ?? ""}" placeholder="${ph ?? "auto"}">`;
+  const dieConflicts = Object.fromEntries(dies.map(x => [x.id, [...new Set(info.rows
+    .filter(r => r.die_id === x.id).flatMap(r => r.overlaps || [])
+    .map(id => info.rows.find(r => r.id === id)?.die_id).filter(id => id && id !== x.id))]
+    .map(id => dies.find(x => x.id === id)?.name || id)]));
+  const num = (k, v, ph, step = "0.01") => `<input type="number" step="${step}" ${['dx', 'dy'].includes(k) ? '' : 'min="0"'} data-die="${k}" value="${v ?? ""}" placeholder="${ph ?? "auto"}">`;
   let h = `<h3>Dies inside</h3><p class="hint">Add each die as a silicon block on its own die attach, cut out of the package body. Set each die's power and material in the solids table. Unspecified sizes use an estimate from the package or host.</p>
-<div class="vform"><span class="vl">Dies</span><span class="vc"><select id="pmDiePick">${dies.map((x, i) => `<option value="${esc(x.id)}" ${x.id === d?.id ? "selected" : ""}>${esc(x.name || `Die ${i + 1}`)}</option>`).join("")}</select> <button id="pmDieAdd">Add die</button> ${d ? `<button id="pmDieRemove">Remove selected</button>` : ""}</span>`;
+<div class="vform ${dieConflicts[d?.id]?.length ? 'pm-region-conflict' : ''}"><span class="vl">Dies</span><span class="vc"><select id="pmDiePick">${dies.map((x, i) => `<option value="${esc(x.id)}" ${x.id === d?.id ? "selected" : ""}>${dieConflicts[x.id]?.length ? '⚠ ' : ''}${esc(x.name || `Die ${i + 1}`)}</option>`).join("")}</select> <button id="pmDieAdd">Add die</button> ${d ? `<button id="pmDieRemove">Remove selected</button>` : ""}${dieConflicts[d?.id]?.length ? `<span class="hint warnc">⚠ overlaps ${esc(dieConflicts[d.id].join(', '))}. Move or resize this die before simulating.</span>` : ''}</span>`;
   if (d && die) {
     const asz = att ? (att.bbox[5] - att.bbox[2]) : 0;
     const arow = (bm.solids || []).find((r) => r.id === `${d.id}_attach`);
@@ -378,12 +434,13 @@ function pmRenderDie(s, info) {
       (d.on === "tab" ? `<span class="vl">Centre offset</span><span class="vc"><label>along the tab ${num("dx", d.dx, "0")}</label><label>up ${num("dy", d.dy, "0")}</label> mm</span>`
         : `<span class="vl">Centre offset</span><span class="vc"><label>x ${num("dx", d.dx, "0")}</label><label>y ${num("dy", d.dy, "0")}</label> mm</span>`);
     const regions = Array.isArray(d.regions) ? d.regions : [];
-    h += `</div><h4>Heat regions</h4><p class="hint">Optional silicon zones with independent power in the solids table. Coordinates start at the die's lower x/y/z corner. Regions must fit inside the die and cannot overlap.</p>`;
-    if (regions.length) h += `<div class="vform">${regions.map((r, i) => `<span class="vl">${esc(r.name || `Region ${i + 1}`)}</span><span class="vc">` +
+    const conflicts = pmRegionConflicts(regions);
+    h += `</div><h4>Heat regions</h4><p class="hint">Optional silicon zones with independent power in the solids table. Coordinates start at the die's lower x/y/z corner. Overlapping regions are highlighted; move or resize them before simulating.</p>`;
+    if (regions.length) h += `<div class="vform">${regions.map((r, i) => `<span class="vl ${conflicts[r.id] ? 'warnc' : ''}">${esc(r.name || `Region ${i + 1}`)}</span><span class="vc ${conflicts[r.id] ? 'pm-region-conflict' : ''}">` +
       [`x:${r.x ?? 0}`, `y:${r.y ?? 0}`, `z:${r.z ?? 0}`, `w:${r.w ?? 0.1}`, `l:${r.l ?? 0.1}`, `t:${r.t ?? 0.05}`].map((v) => {
         const [k, val] = v.split(":");
         return `<label>${k} <input type="number" min="0" step="0.01" data-region="${esc(r.id)}" data-field="${k}" value="${val}"></label>`;
-      }).join(" ") + ` <button data-region-remove="${esc(r.id)}">Remove</button></span>`).join("")}</div>`;
+      }).join(" ") + ` <button data-region-remove="${esc(r.id)}">Remove</button>${conflicts[r.id] ? `<span class="hint warnc">⚠ overlaps ${esc(conflicts[r.id].join(', '))}. Move or resize this region.</span>` : ''}</span>`).join("")}</div>`;
     h += `<button id="pmRegionAdd">Add heat region</button>`;
     if (d.on === "tab") h += `<p class="hint">On a tab standing up, the width runs along the tab, the length up it and the thickness into the moulding in front of it. The tab must be its own solid: split its colour off the body first.</p>`;
     h += `<p class="hint">Placed ${esc(die.place)}: ${fmt(die.size[0], 2)} × ${fmt(die.size[1], 2)} × ${fmt(die.size[2], 3)} mm on ${fmt(asz * 1000, 0)} µm of attach. Configure the die and each heat region in the solids table.</p>`;
@@ -394,19 +451,8 @@ function pmRenderDie(s, info) {
   $("#pmDieAdd").onclick = () => {
     let n = 1; while (dies.some((x) => x.id === `die${n}`)) n++;
     const id = `die${n}`;
-    const host = info.rows.filter((r) => !r.added).sort((a, b) => b.volume - a.volume)[0];
-    const span = host ? host.bbox[3] - host.bbox[0] : 0;
-    const dnew = { id, name: `Die ${n}`, ...(info.rows.some((r) => r.added === "substrate") ? { on: "substrate" } : {}) };
-    // A useful default for the common two-die package: place a pair side by
-    // side with a small gap. Further dies keep the default centre and can be
-    // positioned with the x/y offsets below.
-    if (dies.length === 0 && span > 0) { dnew.w = +(span * 0.35).toFixed(3); dnew.dx = 0; }
-    if (dies.length === 1 && span > 0) {
-      const first = { ...dies[0], w: +(span * 0.35).toFixed(3), dx: -(span * 0.30) };
-      pmSetDies(s, [first, { ...dnew, host: first.host, w: first.w, dx: +(span * 0.30).toFixed(3) }]);
-      S.pmDieSelected = id;
-      return;
-    }
+    const dnew = pmNewDie(dies, info, id, `Die ${n}`);
+    if (!dnew) { S.pmDieErr = "No free space for another die of this size. Move or resize the existing dies, then add again."; pmRenderDie(s, info); return; }
     S.pmDieSelected = id;
     pmSetDies(s, [...dies, dnew]);
   };
@@ -414,11 +460,12 @@ function pmRenderDie(s, info) {
   if (rm) rm.onclick = () => { S.pmDieSelected = dies.find((x) => x.id !== d.id)?.id || ""; pmSetDies(s, dies.filter((x) => x.id !== d.id)); };
   const addRegion = $("#pmRegionAdd");
   if (addRegion) addRegion.onclick = () => {
-    const next = [...(d.regions || [])];
+    const base = pmDiePending[s.ref] || pmDies(s.body_model), current = base.find(x => x.id === d.id) || d;
+    const next = [...(current.regions || [])];
     let n = 1; while (next.some((r) => r.id === `region${n}`)) n++;
     next.push({ id: `region${n}`, name: `Region ${n}`, x: 0, y: 0, z: 0,
       w: +(die.size[0] * 0.25).toFixed(3), l: +(die.size[1] * 0.25).toFixed(3), t: +die.size[2].toFixed(3) });
-    pmSetDies(s, dies.map((x) => x.id === d.id ? { ...x, regions: next } : x));
+    pmSetDies(s, base.map((x) => x.id === d.id ? { ...x, regions: next } : x));
   };
   $$("#pmDie [data-region]").forEach((inp) => {
     const commit = () => {
@@ -592,6 +639,7 @@ function pmGroups(rows) {
 function pmSetField(s, members, fld, value) {
   const hadPower = s.body_model.solids.some((r) => r.role === "source" && r.power > 0);
   for (const r of members) {
+    if (fld === "material") delete (S.proj.materials.heat_capacity || {})[`solid:${s.ref}:${r.id}`];
     if (fld === "role") { r.role = value; if (value !== "source") r.power = 0; }
     else if (fld === "material") { r.material = value; if (value) r.k = S.data.materials[value]; }
     else if (fld === "k") { r.k = +value || 0; r.material = Object.entries(S.data.materials).find(([, v]) => Math.abs(v - r.k) < 1e-9)?.[0] || ""; }
@@ -606,6 +654,7 @@ function pmRenderTable(s, info) {
   const nm = Object.fromEntries(rows.map((r) => [r.id, r.name]));
   const warn = {};
   for (const id of info.floating || []) warn[id] = "Touches nothing that leads to the board (air gaps or line contacts in the model): it is left out when meshing.";
+  for (const r of info.rows) if (r.overlaps?.length) warn[r.id] = `Overlaps ${r.overlaps.map(id => nm[id] || id).join(', ')}. Move or resize the highlighted dies or heat regions before simulating.`;
   for (const [a, b] of info.conflicts || []) {
     for (const [x, y] of [[a, b], [b, a]]) warn[x] = (warn[x] ? warn[x] + " " : "") + `Touches ${nm[y]} only along curved faces, which the CAD booleans cannot merge: one of the two (the one that makes no heat) is left out when meshing.`;
   }
@@ -810,7 +859,7 @@ function pmRecolour() {
   };
   $("#pmSolderT").onchange = (e) => { const s = pmCur(); s.attach.t = parseFloat(e.target.value) || 0; changed(); if (S.pmView === "board") pmDraw(); };
   $("#pmSolderK").onchange = (e) => { const s = pmCur(); s.attach.k = parseFloat(e.target.value) || 0; changed(); $("#pmSolderMat").innerHTML = matOptions(s.attach.k); };
-  $("#pmSolderMat").onchange = (e) => { if (!e.target.value) return; const s = pmCur(); s.attach.k = parseFloat(e.target.value); $("#pmSolderK").value = s.attach.k; changed(); };
+  $("#pmSolderMat").onchange = (e) => { if (!e.target.value) return; const s = pmCur(); s.attach.k = parseFloat(e.target.value); s.attach.material = e.target.selectedOptions[0].dataset.name; delete (S.proj.materials.heat_capacity || {})[`attach:${s.ref}`]; $("#pmSolderK").value = s.attach.k; changed(); };
   $("#pmFill").onchange = (e) => { const s = pmCur(); const v = parseFloat(e.target.value); s.body_model.fill_gap = v >= 0 ? v : 0; changed(); const info = S.pmInfo[s.ref]; if (info?.ok) { pmRenderPads(s, info); pmDraw(); } };
   $("#pmSolderT").addEventListener("change", () => { const s = pmCur(); const info = S.pmInfo[s?.ref]; if (info?.ok) { pmRenderPads(s, info); pmDraw(); } });
   $("#pmMesh").onchange = (e) => { const s = pmCur(); const v = parseFloat(e.target.value); if (v > 0) s.body_model.mesh_size = v; else delete s.body_model.mesh_size; changed(); };

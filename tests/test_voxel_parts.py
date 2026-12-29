@@ -51,6 +51,16 @@ def test_missing_part_solid_reports_ref_and_id(multi_die_part):
         PG.read_part({}, board, src, 0, 0, 0)
 
 
+@pytest.mark.parametrize('ident,other', [('die2_region_r1', 'die2_region_r2'), ('die1', 'die2')])
+def test_voxel_rejects_overlapping_preview(multi_die_part, monkeypatch, ident, other):
+    from kitherm import parts3d as X
+    PG, board, src, _ = multi_die_part
+    monkeypatch.setattr(X, 'part_info', lambda *a, **kw: dict(ok=True, rows=[
+        dict(id=ident, overlaps=[other])]))
+    with pytest.raises(ValueError, match='U1: dies or heat regions overlap'):
+        PG.read_part({}, board, src, 0, 0, 0)
+
+
 def _box(x0, x1, y0, y1, z0, z1):
     """A closed triangle surface of a box (m)."""
     v = np.array([[x, y, z] for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)], float)

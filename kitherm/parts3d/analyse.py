@@ -45,7 +45,7 @@ def inspect(path: Path, key: str, split: dict | None = None, heal: float = 0.0, 
         gmsh.option.setNumber("General.Verbosity", 1)
         gmsh.option.setNumber("Geometry.OCCBoundsUseStl", 1)
         gmsh.model.add("part")
-        rows = load_shapes(gmsh, path, split, heal, log)
+        rows = load_shapes(gmsh, path, split, heal, log, allow_conflicts=True)
         occ = gmsh.model.occ
         lo, hi = [math.inf] * 3, [-math.inf] * 3
         for r in rows:

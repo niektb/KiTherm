@@ -79,7 +79,7 @@ def _patches(gmsh, faces):
     return list(out.values())
 
 
-def load_shapes(gmsh, path: Path, split: dict | None = None, heal: float = 0.0, log=None):
+def load_shapes(gmsh, path: Path, split: dict | None = None, heal: float = 0.0, log=None, *, allow_conflicts: bool = False):
     """Import a STEP file into the current Gmsh model (after the entities
     already there) and return its rows:
 
@@ -186,7 +186,9 @@ def load_shapes(gmsh, path: Path, split: dict | None = None, heal: float = 0.0, 
             if ident in used:
                 raise ValueError(f"duplicate die id {ident!r}")
             used.add(ident)
-            rows = add_die(gmsh, rows, placement, ident=ident)
+            rows = add_die(gmsh, rows, placement, ident=ident, allow_conflicts=allow_conflicts)
     elif isinstance(split.get("die"), dict):
-        rows = add_die(gmsh, rows, split["die"])
+        rows = add_die(gmsh, rows, split["die"], allow_conflicts=allow_conflicts)
+    for row in rows:
+        row.pop("_die_frames", None)
     return rows

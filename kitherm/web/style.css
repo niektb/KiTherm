@@ -756,3 +756,5 @@ body:not(.voxel) .voxelonly { display: none !important; }
 .gvauto details summary { cursor: pointer; color: var(--muted); }
 .gvauto table tr.on td, #gvCheck table b { font-weight: 650; }
 .gvchk { margin-top: 0.75rem; }
+.pm-region-conflict { outline: 1px solid #ef4444; border-radius: 4px; padding: 4px; }
+.pm-region-conflict > .hint { display: block; margin: 4px 0 0; }

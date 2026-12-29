@@ -59,6 +59,8 @@ def read_part(proj, board, src, cx, cy, z_top):
         info = X.part_info(proj, src["ref"], log=lambda *a: None)
     if not info.get("ok"):
         raise ValueError(f"{src['ref']}: its 3D model cannot be read ({info['note']})")
+    if any(r.get("overlaps") for r in info["rows"]):
+        raise ValueError(f"{src['ref']}: dies or heat regions overlap; move or resize the highlighted solids in Part models")
     ta = max(0.0, float(src["attach"].get("t", 0.0)))
     T = np.array(X.placement(fp, info["model"], cx, cy, z_top, ta)).reshape(3, 4)
     mesh = X._row_meshes(info)

@@ -313,31 +313,65 @@ def _die_inside(gmsh, g, host_vols, d, host_name):
                      "or its edge): make it smaller or move it with the offsets")
 
 
-def add_die(gmsh, rows, d: dict, ident: str = "die"):
+def add_die(gmsh, rows, d: dict, ident: str = "die", *, allow_conflicts: bool = False):
     """Cut a die and its attach (boxes) out of the solids they overlap and add
     them as rows ``<ident>`` and ``<ident>_attach``. Multiple calls can add
     independent dies to one package; each call cuts its cavity from the
-    remaining host solids before adding its own silicon and attach."""
+    remaining host solids before adding its own silicon and attach. Preview
+    mode preserves conflicting dies and marks them; strict loading rejects
+    overlaps before simulation."""
     occ = gmsh.model.occ
     if not rows:
         return rows
-    vol = {r["id"]: sum(occ.getMass(3, v) for v in r["vols"]) for r in rows}
+    vol = {r["id"]: sum(occ.getMass(3, v) for v in r["vols"]) for r in rows if not r.get("added")}
     host = d.get("host") if d.get("host") in vol else max(vol, key=vol.get)
     host_vols = next(r["vols"] for r in rows if r["id"] == host)
+    host_row = next(r for r in rows if r["id"] == host)
     tab = d.get("on") == "tab"
-    bbs = {r["id"]: (r["name"], _rows_bbox(gmsh, r["vols"]), _up_faces(gmsh, r["vols"]))
-           + ((_side_faces(gmsh, r["vols"], host_vols) if r["id"] != host else [],) if tab else ())
-           for r in rows}
+    # Resolve against the original support surfaces, before other dies carve
+    # cavities into them. A second die must not sit on the first die's top.
+    frames = host_row.setdefault("_die_frames", {})
+    frame_key = "tab" if tab else "flat"
+    if frame_key not in frames:
+        frames[frame_key] = {r["id"]: (r["name"], _rows_bbox(gmsh, r["vols"]), _up_faces(gmsh, r["vols"]))
+            + ((_side_faces(gmsh, r["vols"], host_vols) if r["id"] != host else [],) if tab else ())
+            for r in rows if not r.get("die_id")}
+    bbs = frames[frame_key]
     g = die_box(bbs, host, d)
+    # Offsets use the paddle/substrate/tab centre, which need not coincide
+    # with the package centre. Keep this frame for the placement editor.
+    origin = [g["cx"] - float(d.get("dx") or 0), g["cy"] - float(d.get("dy") or 0)]
+    hb = bbs[host][1]
+    bounds = [hb[0], hb[1], hb[3], hb[4]]
     if tab:
-        g = _die_inside(gmsh, g, host_vols, d, bbs[host][0])
+        u0, u1, z0, z1 = g["face"]
+        bounds = [u0, z0, u1, z1]
+    elif d.get("on") == "substrate":
+        sb = bbs["substrate"][1]
+        bounds = [max(hb[0], sb[0]), max(hb[1], sb[1]), min(hb[3], sb[3]), min(hb[4], sb[4])]
+    if tab:
+        filled_host = host_vols + [v for r in rows if r.get("die_id") and r.get("host", host) == host for v in r["vols"]]
+        g = _die_inside(gmsh, g, filled_host, d, bbs[host][0])
     die, att, lo, hi = _die_boxes(occ, g)
+    die_bounds = list(lo) + list(hi)
     die_name = str(d.get("name") or ident).strip() or ident
+    conflicting = set()
+    for r in rows:
+        if not r.get("die_id") or not r.get("die_bounds"):
+            continue
+        b = r["die_bounds"]
+        if all(lo[k] < b[k + 3] - 1e-9 and hi[k] > b[k] + 1e-9 for k in range(3)):
+            if not allow_conflicts:
+                raise ValueError(f"dies '{r.get('die_name', r['die_id'])}' and '{die_name}' overlap; move or resize them in Part models")
+            conflicting.add(r["die_id"])
+    for r in rows:
+        if r.get("die_id") in conflicting:
+            r.setdefault("overlaps", []).append(ident)
     # Optional heat regions partition the silicon die into independent thermal
     # solids. Coordinates and dimensions are millimetres from the die's lower
     # x/y/z corner. The remainder keeps the original die id and material.
     regions = d.get("regions") if isinstance(d.get("regions"), list) else []
-    region_boxes = []
+    region_boxes, overlaps = [], {}
     for i, region in enumerate(regions, 1):
         if not isinstance(region, dict):
             continue
@@ -351,7 +385,10 @@ def add_die(gmsh, rows, d: dict, ident: str = "die"):
             if (x < prev[0] + prev[3] - 1e-9 and x + w > prev[0] + 1e-9
                     and y < prev[1] + prev[4] - 1e-9 and y + l_ > prev[1] + 1e-9
                     and z < prev[2] + prev[5] - 1e-9 and z + t > prev[2] + 1e-9):
-                raise ValueError("heat regions in a die must not overlap")
+                if not allow_conflicts:
+                    raise ValueError(f"heat regions '{prev[7]}' and '{region.get('name') or rid}' in {die_name} overlap; move or resize them in Part models")
+                overlaps.setdefault(rid, []).append(f"{ident}_region_{prev[6]}")
+                overlaps.setdefault(prev[6], []).append(f"{ident}_region_{rid}")
         region_boxes.append((x, y, z, w, l_, t, rid, str(region.get("name") or f"Region {i}")))
     # Keep the stable identifier separate from the user-facing name. The id
     # is used to carry power/material settings across rebuilds; the name is
@@ -359,7 +396,12 @@ def add_die(gmsh, rows, d: dict, ident: str = "die"):
     tools = [(3, die)] + ([(3, att)] if att else [])
     out = []
     for r in rows:
-        b = bbs[r["id"]][1]
+        # Preserve every existing die, attach and heat region for editing.
+        # Conflicts stay visible; strict geometry construction rejects them.
+        if r.get("die_id"):
+            out.append(r)
+            continue
+        b = _rows_bbox(gmsh, r["vols"])
         if any(b[k + 3] <= lo[k] + 1e-9 or b[k] >= hi[k] - 1e-9 for k in range(3)):
             out.append(r)
             continue
@@ -392,14 +434,20 @@ def add_die(gmsh, rows, d: dict, ident: str = "die"):
         for rid, name, tag in tools_regions:
             out.append(dict(id=f"{ident}_region_{rid}", name=f"{die_name}: {name}", rgb=[210, 90, 50], vols=[tag],
                             src_solid=None, split_colour=None, added="die_region", host=host, die_id=ident,
-                            region_id=rid, place=f"inside {die_name}"))
+                            region_id=rid, place=f"inside {die_name}", overlaps=overlaps.get(rid, [])))
     if die_vols:
         out.append(dict(id=ident, name=f"{die_name} (added)", rgb=[70, 70, 90], vols=die_vols, src_solid=None, split_colour=None,
                         added="die", host=host, place=g["note"], size=[round(g["w"], 4), round(g["l"], 4), round(g["t"], 4)],
-                        on=d.get("on") or "pad", die_id=ident))
+                        on=d.get("on") or "pad", die_id=ident,
+                        placement=dict(origin=origin, bounds=bounds, center=[g["cx"], g["cy"]])))
     if att:
         out.append(dict(id=f"{ident}_attach", name=f"{die_name} attach (added)", rgb=[200, 200, 205], vols=[att], src_solid=None,
                         split_colour=None, added="attach", attach_mat=d.get("attach_mat") or
                         (FLIP_CHIP_ATTACH_DEFAULT if d.get("flip_chip") else DIE_ATTACH_DEFAULT),
                         die_id=ident))
+    for r in out:
+        if r.get("die_id") == ident:
+            r["die_bounds"] = die_bounds
+            r["die_name"] = die_name
+            r["overlaps"] = sorted(set(r.get("overlaps", [])) | conflicting)
     return out
