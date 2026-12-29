@@ -95,8 +95,8 @@ Status (all merged into main):
     board. Still air reads 5.5 K above the vertical correlations (15.8 K
     flat). Blowing down (opposing) it adds 5.6 K, hotter than still air.
     4–6 rounds instead of 3.
-- **Phase 7:** planned (transient: warm-up and pulses), a separate feature
-  from the airflow; checked against datasheet Zth(t) curves.
+- **Phase 7:** thermal transients implemented, including reference-flow
+  airflow cases. Independent validation against datasheet Zth(t) curves remains.
 
 ## Goal
 
@@ -180,7 +180,7 @@ cache, separate from the board mesh.
 | 5 | **(removed 2026-11-23) Animation** of the air with particles (#33): confusing in use. | – |
 | 5b | **(removed 2026-11-23) Heat flow animation** (`a636536`): confusing in use. | – |
 | 6 | **Buoyancy mode** for still air and slow fans: the flow re-solved each round with Boussinesq (the same loop) | Compared with one coupled buoyant run (the study's check E) and with the natural-convection h |
-| 7 | **Transient** (warm-up, pulses): density and heat capacity per material, time steps (the own solver factors the matrix once; Elmer's transient as the reference), natural h updated per step, the air quasi-steady (saved h or quick); the Results' time slider and animation of the temperatures | A part's thermal impedance Zth(t) against its datasheet curve; the last step equals the steady solve |
+| 7 | **Thermal transients implemented:** mesh and voxel methods, material heat capacity, independent source schedules and ramps, implicit radiation, Results histories and playback. Mesh airflow uses reference cooling coefficients and air temperatures. Voxel airflow evolves air and solid temperatures on the native GPU solver with velocity and turbulence held fixed. See [Transient temperatures](TRANSIENT.md). | Tests check RC response, air/solid energy balance, GPU stepping, cooling, playback and convergence to steady references. Physical-time flow and buoyancy feedback are not implemented. Independent measured Zth(t) and Elmer transient validation remain. |
 
 ## Limits (stated in the UI and the README)
 

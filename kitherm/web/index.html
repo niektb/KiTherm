@@ -215,6 +215,12 @@
           <h3>Board materials</h3>
           <table class="form" id="matTable"></table>
           </div>
+          <div class="box" id="capacityBox">
+          <h3>Material heat capacity</h3>
+          <p class="hint" data-keep>Density and specific heat set thermal inertia for transient simulation. Presets are room-temperature estimates; replace them with data for your materials. Choosing a preset also sets conductivity.</p>
+          <div id="capacityMaterials"></div>
+          <details><summary>Override individual mesh volumes</summary><p class="hint">One line per model volume: name, density kg/m³, specific heat J/(kg·K). Names are listed in model.json. These overrides take precedence over material assignments.</p><textarea id="trBodies" rows="3" spellcheck="false" aria-label="Volume heat capacity overrides"></textarea></details>
+          </div>
           <div class="box">
           <h3>Copper features to include</h3>
           <label class="chk"><input type="checkbox" id="incZones"> Filled zones and copper graphics</label>
@@ -341,6 +347,21 @@
               <div class="seg" id="airMode" role="group" aria-label="Airflow around the board"><button data-mode="off" title="no air model: the convection boundaries use their own h (fixed, or natural-convection correlations)">Off</button><button data-mode="still" title="the still air around the board simulated: it rises as it warms (buoyancy), no fan">Still air</button><button data-mode="fan" title="air blown across the board at a speed you set">Fan</button></div></div>
             <div id="airCard"></div>
           </div>
+          <div class="box" id="timeConditions">
+            <div class="row tight"><h3 class="grow">Time dependence</h3>
+            <div class="seg wrap" id="timeMode" role="group" aria-label="Time dependence"><button data-mode="steady">Steady state</button><button data-mode="transient">Transient</button></div></div>
+            <p class="hint" id="timeModeHint" data-keep></p>
+            <div id="transientConditions"><table class="form settings-form">
+                <tr><td>Duration / time step</td><td><div class="transient-timing"><label>Duration <input id="trDuration" type="number" min="0.000001" step="any" class="short"> s</label><label>Time step <input id="trStep" type="number" min="0.000001" step="any" class="short"> s</label></div></td><td class="hint">Up to 10,000 steps. Power events split steps exactly; reduce the time step to check accuracy.</td></tr>
+                <tr><td>Initial temperature</td><td><input id="trInitial" type="number" min="-273.14" step="any" class="short"> °C</td><td class="hint">Uniform starting temperature; fixed-temperature faces are held at their boundary temperature from time zero.</td></tr>
+                <tr><td>Power schedule</td><td>
+                  <label>Heat source <select id="trScheduleSource" aria-label="Power schedule heat source"></select></label>
+                  <label id="trScheduleOverrideRow"><input id="trScheduleOverride" type="checkbox"> Use an independent schedule</label>
+                  <textarea id="trSchedule" rows="5" spellcheck="false" aria-label="Power schedule: time in seconds, power multiplier, optional step or linear"></textarea>
+                  <div class="hint" id="trScheduleHint"></div>
+                </td><td class="hint">One point per line: seconds, power multiplier, optional <code>step</code> or <code>linear</code> for the transition to the next point (default: <code>step</code>). Start at 0. A multiplier of 1 uses the source's configured power; 0 switches it off. Independent schedules replace the shared schedule for that source. Boundary heat flux stays constant.<br>For a 10 s ramp from off to full power, enter <code>0, 0, linear</code> then <code>10, 1</code>.</td></tr>
+            </table><p class="hint">Set density and specific heat in <a href="#" data-go="3">Materials &amp; geometry</a>.</p></div>
+          </div>
           <div class="box">
             <h3>Solder mask and finish</h3>
             <div id="maskBox"><span class="hint">reading the mask…</span></div>
@@ -462,9 +483,10 @@
       <div class="two">
         <div class="box">
           <div class="row tight"><h3 class="grow">What to run</h3>
-            <div class="seg" id="studySeg"><button data-t="general">General solve</button><button data-t="coupling">Coupling matrix</button><button data-t="network">Thermal network</button><button data-t="sweep">Parameter sweep</button></div></div>
+            <div class="seg wrap" id="studySeg"><button data-t="general">General solve</button><button data-t="coupling">Coupling matrix</button><button data-t="network">Thermal network</button><button data-t="sweep">Parameter sweep</button></div></div>
           <p class="hint" id="studyHint"></p>
-          <table class="form">
+          <p class="hint hidden" id="transientSolveNote" data-keep>General solve will run a transient simulation. <a href="#" data-go="4">Edit timing and power schedule in Boundary conditions</a>. After the run, open <b>Results</b> and use the time slider to select a time step.</p>
+          <table class="form settings-form">
             <tr><td>Case name</td><td><input id="caseName" spellcheck="false"></td><td class="hint">results go in <code>thermal_sim/&lt;case&gt;/</code>; reuse a name to overwrite</td></tr>
             <tr class="voxelonly"><td>Solver</td><td id="voxSolver" class="hint" style="max-width:260px;white-space:normal"></td><td class="hint">The voxel grid is solved on the GPU (Apple Metal or NVIDIA CUDA) by conjugate gradients with a multigrid preconditioner, in single precision with double-precision correction until the residual is below 1e-9. Board and airflow solves are supported.</td></tr>
             <tr class="meshonly"><td>Solver</td><td><select id="solverEngine"><option value="own">SPARTA (built in)</option><option value="elmer">Elmer</option></select><div id="solverInfo" class="hint" style="max-width:260px;white-space:normal"></div></td><td class="hint">SPARTA, the default, is a sparse direct solver: it solves the equations. Our own finite-element code (fem.py) builds them from the mesh (conductivities, heat sources, every boundary type, radiation) and writes the result as Elmer would; SciPy stands in when SPARTA is missing (slower). Within a few mK of Elmer on 24 cases, 4–40× faster, no Elmer needed; Elmer stays available when installed (<a href="/decks/own-solver.pdf" target="_blank" rel="noopener">validation</a>; SPARTA is AGPL-3.0)</td></tr>
@@ -496,6 +518,8 @@
       <div class="row tight"><label>Case <select id="caseSel"></select></label><button id="refreshCases">↻</button><button class="blendBtn" id="resBlend" title="Export the mesh and this case's temperatures for the Blender GPU viewer">Export for Blender</button><button class="cleanBtn">Clean up…</button><span class="grow"></span><span class="hint" id="vtuPath"></span></div>
       <div id="resEmpty" class="hint">No solved cases yet.</div>
       <div id="resBody" class="hidden">
+        <div id="transientResults" class="hidden"></div>
+        <div id="steadyResults">
         <div class="cards" id="resCards"></div>
         <div class="two">
           <div class="col">
@@ -549,12 +573,15 @@
               <span class="hint" id="rgInfo"></span></div>
           </div>
         </div>
+
         <div class="anapanel box">
           <h3>Analysis</h3>
           <p class="hint">The results of studies run from the Solve step, and post-processing of this case: each post-processing tool runs only when you click its Run button. Everything is kept with the case.</p>
           <div class="anabtns" id="anaBtns"></div>
           <div id="anaCard"></div>
         </div>
+
+      </div>
       </div>
       <div class="nav"><button data-go="6">‹ Back</button><span></span></div>
     </section>
@@ -650,6 +677,7 @@
   <pre class="log small" id="logB"></pre>
   <div class="row"><span class="grow"></span><button id="blendClose">Close</button></div>
 </div></div>
+<script src="transient_setup.js"></script>
 <script src="app.js"></script>
 <script src="gridview.js"></script>
 <script src="charts.js"></script>

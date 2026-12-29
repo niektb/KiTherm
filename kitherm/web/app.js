@@ -897,7 +897,7 @@ function matOptionsHtml(opt) {
   return matGroups().map(([g, names]) => `<optgroup label="${esc(g)}">` + names.map((n) => opt(n, S.data.materials[n])).join("") + "</optgroup>").join("");
 }
 function matOptions(k) {
-  return `<option value="">material…</option>` + matOptionsHtml((n, v) => `<option value="${v}" ${Math.abs(v - k) < 1e-9 ? "selected" : ""}>${esc(n)} (${v})</option>`);
+  return `<option value="">material…</option>` + matOptionsHtml((n, v) => `<option value="${v}" data-name="${esc(n)}" ${Math.abs(v - k) < 1e-9 ? "selected" : ""}>${esc(n)} (${v})</option>`);
 }
 // one line of a vertical form: label | control + unit
 const fr = (l, c) => `<label><span class="vl">${l}</span><span class="vc">${c}</span></label>`;
@@ -988,6 +988,8 @@ function renderStep2() {
       if (k === "preset") {
         const p = S.data.presets[inp.value];
         s.preset = inp.value; s.contact = p.contact; s.body.t = p.body.t; s.body.k = p.body.k; s.attach = { ...p.attach };
+        delete s.body.material;
+        for (const kind of ["source", "attach"]) delete (S.proj.materials.heat_capacity || {})[`${kind}:${s.ref}`];
         renderStep2();
       } else if (k === "contact") s.contact = inp.value;
       else if (k === "mesh_size") { const v = parseFloat(inp.value); if (v > 0) s.mesh_size = v; else delete s.mesh_size; }
@@ -1004,7 +1006,10 @@ function renderStep2() {
     }));
     $$("[data-mat]", card).forEach((sel) => sel.addEventListener("change", () => {
       if (!sel.value) return;
-      const [a, c] = sel.dataset.mat.split("."); s[a][c] = parseFloat(sel.value); changed(); renderStep2();
+      const [a, c] = sel.dataset.mat.split("."); s[a][c] = parseFloat(sel.value);
+      s[a].material = sel.selectedOptions[0].dataset.name;
+      delete (S.proj.materials.heat_capacity || {})[`${a === "body" ? "source" : "attach"}:${s.ref}`];
+      changed(); renderStep2();
     }));
   });
 }
@@ -1242,10 +1247,16 @@ function renderStep3() {
   for (const l of st.filter((x) => x.type === "dielectric"))
     h += row(`${esc(l.name)} <span class="hint">(${esc(l.material || "dielectric")}, ${fmt(l.thickness * 1000, 0)} µm)</span>`, "d:" + l.name, m.dielectric_k[l.name] ?? 0.3, "W/mK", "", true);
   $("#matTable").innerHTML = h;
+  renderMaterialCapacity();
   renderThickness();
   const setM = (key, v) => { if (key.startsWith("d:")) m.dielectric_k[key.slice(2)] = v; else m[key] = v; changed(); draw3d3Soon(); };
   $$("#matTable [data-m]").forEach((i) => i.addEventListener("change", () => setM(i.dataset.m, parseFloat(i.value))));
-  $$("#matTable [data-mm]").forEach((s) => s.addEventListener("change", () => { if (s.value) { setM(s.dataset.mm, parseFloat(s.value)); renderStep3(); } }));
+  $$("#matTable [data-mm]").forEach((s) => s.addEventListener("change", () => { if (s.value) {
+    setM(s.dataset.mm, parseFloat(s.value));
+    const key = "dielectric:" + s.dataset.mm.slice(2), name = s.selectedOptions[0].dataset.name;
+    const [density, specific_heat] = S.data.material_heat_capacity[name];
+    (m.heat_capacity ||= {})[key] = { material: name, density, specific_heat }; renderStep3();
+  } }));
   $("#cuSource").value = g.copper_source || "kicad";
   $("#cuSource").disabled = isVoxel();
   $("#cuSource").onchange = (e) => { g.copper_source = e.target.value; changed(); renderStep3(); };
@@ -1491,6 +1502,7 @@ function applyView4() {
   if (v !== "sketch") drawMaskView();
 }
 function renderStep4() {
+  renderTimeConditions();
   $("#ambient").value = S.proj.ambient_C;
   $("#orient").value = S.proj.geometry.orientation || "horizontal";
   $("#orient").onchange = (e) => { S.proj.geometry.orientation = e.target.value; changed(); };
@@ -2146,6 +2158,7 @@ function renderStep6() {
 }
 // ---- what to run (solver.study): a general solve, or a study that solves again
 const STUDY_HINT = {
+  transient: "Warm-up, cooling and power pulses on the mesh or voxel grid. Saves temperature histories and up to 201 temperature maps in Results. Radiation is implicit. Simulated airflow uses the reference cooling field; without simulated airflow, natural convection updates from the previous step's surface temperatures.",
   general: "Solves the case with every heat source at its power.",
   coupling: "Solves the case, then once more per heat source at 1 W with the others off: each source's self heating and how much it heats the others (K/W), and instant what-if powers in Results.",
   network: "Solves the case, then once per heat source at 1 W: a junction → case → solder → PCB → ambient resistance ladder for each source (the same solves also give the coupling matrix).",
@@ -2177,21 +2190,23 @@ async function renderStudy() {
   const st = (S.proj.solver.study = S.proj.solver.study || { type: "general" });
   const n = S.proj.sources.length;
   const vx = isVoxel();
+  const transient = st.type === "transient";
+  $("#transientSolveNote").classList.toggle("hidden", !transient);
   $$("#studySeg button").forEach((b) => {
-    b.classList.toggle("on", b.dataset.t === st.type);
-    b.disabled = false;
-    b.title = "";
-    b.onclick = () => { st.type = b.dataset.t; changed(); renderStudy(); };
+    b.classList.toggle("on", b.dataset.t === (transient ? "general" : st.type));
+    b.disabled = transient && b.dataset.t !== "general";
+    b.title = b.disabled ? "Time dependence is set in Boundary conditions" : "";
+    b.onclick = () => { if (transient) return; st.type = b.dataset.t; changed(); renderStudy(); };
   });
   if (vx) {           // the voxel method: every study on the chosen backend; with air, the general solve only
     const air_ = airOn();
     $$("#studySeg button").forEach((b) => {
-      b.disabled = air_ && b.dataset.t !== "general";
-      b.title = b.disabled ? "with the air simulated the voxel method runs the general study only" : "";
+      b.disabled = (transient || air_) && b.dataset.t !== "general";
+      b.title = b.disabled ? transient ? "Time dependence is set in Boundary conditions" : "with the air simulated the voxel method runs the general study only" : "";
     });
     $$("section[data-step='6'] tr.st").forEach((r) => r.classList.toggle("hidden", !r.classList.contains("st-" + st.type)));
     const gc = st.type === "general" && !air_ && S.proj.solver.adapt && S.proj.solver.adapt.enabled;
-    $("#studyHint").innerHTML = air_ && st.type !== "general"
+    $("#studyHint").innerHTML = air_ && !["general", "transient"].includes(st.type)
       ? `<span class="warnc">With the air simulated (Boundary conditions › Airflow) the voxel method runs the general study only: board, parts and air together are not linear in the powers.</span>`
       : esc(STUDY_HINT_VOXEL[st.type] || STUDY_HINT[st.type] || "");
     // the grid check stays on show with the air: it can't run with it yet, but a tick left from
@@ -2213,9 +2228,11 @@ async function renderStudy() {
     if (st.type === "sweep" && !air_) await renderSweepRows(st);
     const extra = { general: 0, coupling: n, network: n, sweep: ((st.sweep && st.sweep.values) || []).length }[st.type] || 0;
     $("#runPlan").textContent = air_
-      ? `makes the grid with a box of air around the board, then iterates the air's flow on the ${device_}, solving board and air temperatures every ${(S.proj.voxel || {}).check_every || 20} iterations until the parts' temperatures settle (minutes)`
+      ? `makes the grid with a box of air around the board, then iterates the air's flow on the ${device_}, solving board and air temperatures every ${(S.proj.voxel || {}).check_every || 20} iterations until the parts' temperatures settle (minutes)` +
+        (transient ? "; then transient time steps for board and air with the reference velocity and turbulence held fixed; saves temperature maps" : "")
       : gc ? `solves on the project's grid, then on finer grids (cell sizes × 0.71 a pass, about 2.8 × the cells) until every source's Tmax settles, up to ${S.proj.solver.adapt.passes || 3} refinement passes`
       : `makes the grid, then solves on the ${device_}, again for natural convection and radiation until they settle (seconds to a minute)` +
+        (transient ? "; then transient time steps and saved temperature maps" : "") +
         (st.type === "coupling" || st.type === "network" ? `; then the case linearised at its temperatures, one ${device_} solve with no power and one per heat source at 1 W (${extra}), on the same grid`
           : st.type === "sweep" ? `; then one full solve per value (${extra})` : "");
     return;
@@ -2237,13 +2254,13 @@ async function renderStudy() {
   if (airOn() && am === "frozen") {
     $("#runPlan").textContent = (S.data && S.data.mesh && S.data.mesh.fresh ? "" : "mesh, then ") +
       `forced air with the h kept from case '${S.proj.airflow.frozen_case || "?"}': 1 board solve, then 1 with the saved h` +
-      (st.type !== "general" ? " · saved h runs the general study only" : "");
+      (transient ? "; then transient time steps with the saved cooling coefficients and temperature maps" : st.type !== "general" ? " · saved h runs general and transient solves only" : "");
     return;
   }
   if (airOn() && am === "simulation") {
     const ms_ = (S.data && S.data.mesh) || {}, ma_ = ms_.air || {};
     const pre = (ms_.fresh ? "" : "board mesh, then ") + (ms_.fresh && ma_.exists ? "" : "air mesh, then ");
-    const only = st.type !== "general" ? " · forced air runs the general study only" : "";
+    const only = transient ? "; then transient time steps with reference cooling coefficients and air temperatures held fixed; saves temperature maps" : st.type !== "general" ? " · forced air runs general and transient solves only" : "";
     // a short line; the rest behind its ⓘ (or shown with Show explanations)
     const [short, more] = buoyOn
       ? [`${pre}board and air in turn with buoyancy, about 4–6 rounds` + (be_ ? ` (${fmtHours(be_.lo)}–${fmtHours(be_.hi)})` : ""),
@@ -2254,10 +2271,16 @@ async function renderStudy() {
     return;
   }
   $("#runPlan").textContent = (S.data && S.data.mesh && S.data.mesh.fresh ? "" : "mesh, then ") + "1 solve" + (extra ? ` + ${extra} more` : "") +
+    (st.type === "transient" ? "; then transient time steps and saved temperature maps" : "") +
     (st.type === "general" && S.proj.solver.adapt && S.proj.solver.adapt.enabled ? " (adaptive: several mesh + solve passes)" : "") +
     (airOn() && am === "quick" ? " · forced air, quick: one textbook h on every convection face" : "");
 }
 async function startJob(stage) {
+  if (["all", "solve", "transient"].includes(stage) && S.proj.solver?.study?.type === "transient") {
+    for (const el of $$("#transientConditions input, #transientConditions textarea, #capacityBox input, #capacityBox textarea")) {
+      if (!el.checkValidity()) { setStep(el.closest("#capacityBox") ? 3 : 4); el.reportValidity(); return; }
+    }
+  }
   const off = offInUse();
   if (off.length && stage !== "parts") {
     alert(off.map(offText).join("\n\n"));
@@ -2332,7 +2355,7 @@ async function pollJob() {
       if (typeof gvCheckShow === "function") gvCheckShow();     // the Voxel grid step shows the check; no jump
     } else if (r.returncode === 0) {
       const txt = $("#log6").textContent;
-      const study = ["network", "coupling", "sweep"].find((k) => txt.includes(`=== ${k} ===`));
+      const study = ["network", "coupling", "sweep", "transient"].find((k) => txt.includes(`=== ${k} ===`));
       if (study || txt.includes("=== report ===")) {
         S.wantCase = S.proj.case;
         if (study && typeof AN !== "undefined") AN.open = study;      // open that study's results
@@ -2684,8 +2707,8 @@ async function loadResult(name) {
     `. Temperatures are reported in °C; rises are above the reference ${fmt(r.T_ref_C, 1)} °C (coolest fixed boundary, else ambient).`;
   $("#vtuPath").textContent = "ParaView file: " + r.vtu;
   $("#sliceSrc").innerHTML = r.sources.map((s) => `<option ${hot && s.ref === hot.ref ? "selected" : ""}>${esc(s.ref)}</option>`).join("");
-  loadView();
-  if (typeof anaLoad === "function") anaLoad();
+  const transientMode = typeof anaLoad === "function" && await anaLoad();
+  if (!transientMode) loadView();
 }
 // ---- colour range: automatic (data min/max) or manual, remembered per case in the project
 function rangeOf(name) { return ((S.proj.view_range || {})[name || $("#caseSel").value]) || { auto: true }; }
@@ -2775,8 +2798,7 @@ function niceTicks(lo, hi, n = 6) {
   for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9 * span; v += step) ticks.push(+v.toPrecision(12));
   return { ticks, step };
 }
-function colorBar(key, o) {
-  const host = $("#v3d7");
+function colorBar(key, o, host = $("#v3d7")) {
   if (!host) return;
   let box = host.querySelector(".v3d-cbars");
   if (!box && !o) return;
@@ -2815,8 +2837,8 @@ function colorBar(key, o) {
   if (main) main.textContent = (air ? "board " : "") + main.parentElement.dataset.title;
 }
 // the pointer at the hovered value (null: hide it)
-function colorBarMark(key, v) {
-  const box = $("#v3d7")?.querySelector(".v3d-cbars");
+function colorBarMark(key, v, host = $("#v3d7")) {
+  const box = host?.querySelector(".v3d-cbars");
   if (!box) return;
   box.querySelectorAll(".cb-mark").forEach((m) => m.classList.add("hidden"));
   const el = v == null || !Number.isFinite(v) ? null : box.querySelector(`.v3d-cbar[data-k="${key}"]`);

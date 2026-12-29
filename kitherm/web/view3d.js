@@ -54,7 +54,7 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
   const rim = new THREE.DirectionalLight(0xffffff, 1.1);
   rim.position.set(0.2, 1.0, -1.8);
   scene.add(rim);
-  const look = el.id === "v3d7" ? "technical" : "studio";
+  const look = ["v3d7", "tr3d"].includes(el.id) ? "technical" : "studio";
   let shading = "balanced";
   // Board and Results views need lower illumination when inspecting the bottom.
   // The studio's dark hemisphere ground otherwise hides underside details.
@@ -71,7 +71,7 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
   let originalRendering = false;
   function applyLook() {
     const studio = look === "studio";
-    if (el.id === "v3d7" && originalRendering) {
+    if (["v3d7", "tr3d"].includes(el.id) && originalRendering) {
       renderer.toneMapping = THREE.NoToneMapping;
       renderer.toneMappingExposure = 1;
       hemi.intensity = 0;
@@ -86,7 +86,7 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
     }
     renderer.toneMapping = studio ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
     renderer.toneMappingExposure = studio ? 1.05 : 1;
-    const results = el.id === "v3d7";
+    const results = ["v3d7", "tr3d"].includes(el.id);
     const litUnderside = results || el.id === "v3d1";
     hemi.groundColor.set(litUnderside ? 0xdce8ff : 0x574b3e);
     hemi.intensity = results ? 1.35 : studio ? 1.15 : 0.9;
@@ -122,7 +122,7 @@ export function createViewer(el, { onPick, onPointPick, onHover, opacity: defaul
   ctl.className = "v3d-opacity";
   ctl.innerHTML = `opacity <input type="range" min="0.1" max="1" step="0.05" value="${opacity}">`;
   el.appendChild(ctl);
-  if (el.id === "v3d7") {
+  if (["v3d7", "tr3d"].includes(el.id)) {
     const lightingToggle = document.createElement("button");
     lightingToggle.type = "button";
     lightingToggle.className = "v3d-render-toggle";
@@ -1179,7 +1179,8 @@ export function resultsScene(buffer, { zScale = 1, range = null, palette = "infe
   let off = 4 + hl;
   const n = head.nodes, m = head.triangles;
   const pos = new Float32Array(buffer, off, n * 3); off += n * 12;
-  const T = new Float32Array(buffer, off, n); off += n * 4;
+  // Keep the cached frame payload immutable when playback updates this field.
+  const T = new Float32Array(buffer, off, n).slice(); off += n * 4;
   const idx = new Uint32Array(buffer, off, m * 3);
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let i = 0; i < n; i++) { const x = pos[3 * i], y = pos[3 * i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -1228,6 +1229,13 @@ export function resultsScene(buffer, { zScale = 1, range = null, palette = "infe
     group.userData.palette = nextPalette;
   };
   return group;
+}
+/** Update a transient frame without rebuilding geometry, normals or materials. */
+export function updateResultsTemperatures(group, values) {
+  const data = group.userData;
+  if (values.length !== data.T.length) throw new Error("Transient surface differs; reload Results");
+  data.T.set(values);
+  data.recolor(data.lo, data.hi);
 }
 /** Temperature at a raycast hit on the results surface (barycentric). */
 export function hitTemperature(group, hit) {

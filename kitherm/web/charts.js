@@ -68,8 +68,11 @@ const Charts = (() => {
     const xs = series.flatMap((s) => s.x.filter((_, i) => s.y[i] !== null && isFinite(s.y[i])));
     const ys = series.flatMap((s) => s.y.filter((v) => v !== null && isFinite(v)));
     if (!xs.length) { el.innerHTML = `<p class="hint">No data.</p>`; return; }
-    const xt = nice(Math.min(...xs), Math.max(...xs)), yt = nice(Math.min(...ys), Math.max(...ys));
-    const x0 = Math.min(xt[0], ...xs), x1 = Math.max(xt[xt.length - 1], ...xs), y0 = yt[0], y1 = yt[yt.length - 1];
+    // A transient history can contain many series with 10,000 points each.
+    const xmin = xs.reduce((a, v) => Math.min(a, v), Infinity), xmax = xs.reduce((a, v) => Math.max(a, v), -Infinity);
+    const ymin = ys.reduce((a, v) => Math.min(a, v), Infinity), ymax = ys.reduce((a, v) => Math.max(a, v), -Infinity);
+    const xt = nice(xmin, xmax), yt = nice(ymin, ymax);
+    const x0 = Math.min(xt[0], xmin), x1 = Math.max(xt[xt.length - 1], xmax), y0 = yt[0], y1 = yt[yt.length - 1];
     const X = (v) => m.l + (v - x0) / (x1 - x0 || 1) * (W - m.l - m.r), Y = (v) => H - m.b - (v - y0) / (y1 - y0 || 1) * (H - m.t - m.b);
     let g = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-size:${fs}px">`;
     for (const v of yt) g += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text class="ax" x="${m.l - 6}" y="${Y(v) + fs * 0.35}" text-anchor="end">${+v.toPrecision(6)}</text>`;

@@ -1,9 +1,15 @@
 # KiTherm
 
-Steady-state 3D thermal simulation of any KiCad board, set up step by step in
+Steady-state and transient 3D thermal simulation of any KiCad board, set up step by step in
 the browser. The geometry is read straight from the `.kicad_pcb`. Gmsh builds
 the mesh, and the built-in solver (SPARTA) solves it; Elmer FEM can be used
 instead.
+
+For warm-up, cooling and power pulses, select **Boundary conditions › Time dependence ›
+Transient** with either the mesh or voxel method. Set heat capacity in **Materials & geometry**.
+Results include temperature histories, CSV export and a shared time slider for
+statistics, top / bottom maps and the 3D viewer. See the [transient guide](docs/TRANSIENT.md)
+for heat capacity settings, schedules, CLI usage and numerical scope.
 
 It grew out of thermal scripts that were tied to one board. This tool works
 on any board.
@@ -729,8 +735,9 @@ for the whole app, not one board:
    loop. *Run with airflow
    simulation* runs the loop (the `airflow-loop` job stage, then the report),
    with Stop and the memory guard. *Run with saved h* uses the
-   `airflow-frozen` stage. Both work with the general study only, not with
-   the adaptive mesh or the other studies; `validate` says so. The quick
+   `airflow-frozen` stage. Both support General Solve with time dependence:
+   thermal steps use the reference cooling coefficients and air temperatures.
+   The adaptive mesh and other studies remain unavailable. The quick
    method has no such limit. A cold plate
    on another face keeps its fixed temperature.
 
@@ -1148,8 +1155,9 @@ for the whole app, not one board:
    With the voxel method the Solver row names the GPU, the **grid check**
    takes the adaptive mesh's place, and Run says *Run on the GPU*. On a
    computer with no usable GPU, Run is off and the step says why. Every
-   study runs on the grid; with the air simulated, only the general solve
-   does for now.
+   study runs on the grid; with the air simulated, General Solve supports
+   steady results and time dependence. Transient air and solid temperatures
+   evolve together with the reference velocity and turbulence held fixed.
 
    ![Step 8 with the voxel method: the GPU (1), the grid check (2) and Run on the GPU (3)](../docs/images/ui/solve_voxel.png)
 
@@ -1982,7 +1990,8 @@ What it needs and what it does not do yet:
 - **Not yet:** the KiCad export of the copper (kicad-cli; copper is read by
   KiTherm's own board reader, and the results say so when kicad-cli is
   there), and with the air simulated: the coupling matrix, thermal network
-  and sweep (only the general solve runs), the grid check, and heat paths.
+  and sweep (General Solve supports steady and transient temperatures),
+  the grid check, and heat paths.
   A project that asks for one of them is stopped with a message (the
   method never simplifies a project quietly).
 - **Results** open in the same Results step: the cards and tables, the top

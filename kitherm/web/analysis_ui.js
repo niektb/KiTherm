@@ -10,6 +10,8 @@ const AN = {
   probes: [], placingProbe: false, probePlacement: "slice",
   hlPart: null,        // footprint outline highlighted on the map
   compare: null,       // last comparison (with maps)
+  disposeTransient: null,
+  loadSerial: 0,
 };
 const AN_CARDS = [
   ["coupling", "Coupling matrix", "One extra solve per heat source at 1 W (the others off), on the same mesh or voxel grid. Gives each source's self heating and how much it heats the others (K/W), and recomputes every temperature instantly for any mix of powers."],
@@ -29,12 +31,27 @@ async function anaLoad() {
   if (!c) return;
   if (AN.case !== c) { AN.lines = []; AN.pending = null; AN.hlPart = null; AN.drawing = false; AN.probes = []; AN.placingProbe = false; }
   AN.case = c;
-  try { AN.data = await api("analysis", { project_path: S.path, case: c, kind: "load" }); }
-  catch (e) { $("#anaCard").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  const request = ++AN.loadSerial, projectPath = S.path;
+  AN.disposeTransient?.(); AN.disposeTransient = null;
+  let data;
+  try { data = await api("analysis", { project_path: projectPath, case: c, kind: "load" }); }
+  catch (e) { if (request === AN.loadSerial) $("#anaCard").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  if (request !== AN.loadSerial || projectPath !== S.path) return true;
+  AN.data = data;
   AN.probes = (AN.data.results?.probes?.probes || []).map((p) => ({ ...p }));
+  const transient = AN.data.results?.transient;
+  const transientMode = !!transient || S.proj?.solver?.study?.type === "transient";
+  AN.disposeTransient?.(); AN.disposeTransient = null;
+  $("#steadyResults").classList.toggle("hidden", transientMode);
+  $("#transientResults").classList.toggle("hidden", !transientMode);
+  $("#resBlend").classList.toggle("hidden", transientMode);
+  if (AN.open === "transient") AN.open = null;
+  if (transientMode) { cardTransient(); return true; }
+  $("#transientResults").innerHTML = "";
   if (AN.compare && AN.compare.case !== c) { AN.compare = null; S.diffMaps = null; }
   renderAnaButtons();
-  if (AN.open) renderAnaCard();
+  renderAnaCard();
+  return false;
 }
 const STUDIES = ["coupling", "network", "sweep"];       // solved from the Solve step (What to run)
 function renderAnaButtons() {
@@ -54,13 +71,14 @@ function anaShell(k, body) {
   $("#anaCard .anaClose").onclick = () => { AN.open = null; AN.drawing = false; renderAnaButtons(); renderAnaCard(); drawMap(); };
 }
 function renderAnaCard() {
+  AN.disposeTransient?.(); AN.disposeTransient = null;
   if (!AN.open) { $("#anaCard").innerHTML = ""; return; }
   ({ coupling: cardCoupling, network: cardNetwork, profile: cardProfile, probes: cardProbes, components: cardComponents, compare: cardCompare,
      sweep: cardSweep, heatpaths: cardHeatpaths, report: cardReport })[AN.open]();
 }
 // a study's results: when they were made, and where to run it again
 function studyRow(k, r, extra = "") {
-  const name = { coupling: "Coupling matrix", network: "Thermal network", sweep: "Parameter sweep" }[k];
+  const name = { coupling: "Coupling matrix", network: "Thermal network", sweep: "Parameter sweep", transient: "Transient" }[k];
   return `<div class="row tight"><span class="hint">${anaWhen(r)}</span>${extra}<span class="grow"></span>` +
     `<button class="toStudy" data-k="${k}" title="Solve step, What to run: ${name}">Run again in the Solve step ›</button></div>`;
 }
@@ -98,6 +116,388 @@ function anaJobDone(r) {
   $$(".anaJobState").forEach((s) => (s.textContent = r.returncode === 0 ? "done" : "stopped or failed: see the log"));
   if (r.returncode === 0) anaLoad();
   else void k;
+}
+
+// --------------------------------------------------------------- transient
+async function transientScene(projectPath, caseName, index, range, temperaturesOnly = false) {
+  const [response, V] = await Promise.all([
+    fetch("/api/view3d?" + new URLSearchParams({ project: projectPath, case: caseName, transient_index: index, ...(temperaturesOnly ? { temperatures_only: "1" } : {}) })), v3(),
+  ]);
+  if (!response.ok) throw new Error((await response.json()).error || "Could not load transient 3D view");
+  const buffer = await response.arrayBuffer();
+  let offset = 0, count = buffer.byteLength / 4;
+  if (!temperaturesOnly) {
+    const size = new DataView(buffer).getUint32(0, true);
+    const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size)));
+    count = head.nodes; offset = 4 + size + count * 12;
+  }
+  return { V, buffer, range, values: new Float32Array(buffer, offset, count) };
+}
+// Bounded per-case cache, sharing in-flight requests while scrubbing or preloading.
+function transientFrameCache(fetchFrame, maxBytes = 32 * 1024 * 1024) {
+  const entries = new Map();
+  let bytes = 0;
+  return key => {
+    if (entries.has(key)) {
+      const entry = entries.get(key); entries.delete(key); entries.set(key, entry);
+      return entry.promise;
+    }
+    const entry = {size: 0};
+    entry.promise = Promise.resolve().then(() => fetchFrame(key)).then(value => {
+      if (entries.get(key) === entry) {
+        const coordinates = value.xy?.length ?? value.polys?.reduce((n, p) => n + p.length, 0) ?? 0;
+        const temperatures = value.polys ? value.T.reduce((n, row) => n + row.length, 0) : value.T?.length || 0;
+        entry.size = value.buffer?.byteLength ?? (coordinates + temperatures) * 8;
+        bytes += entry.size;
+        while (entries.size > 12 || bytes > maxBytes) {
+          const oldest = entries.keys().next().value, removed = entries.get(oldest);
+          entries.delete(oldest); bytes -= removed.size;
+        }
+      }
+      return value;
+    }, error => { if (entries.get(key) === entry) entries.delete(key); throw error; });
+    entries.set(key, entry);
+    return entry.promise;
+  };
+}
+function refsForTransient() { return Object.keys(AN.data?.results?.transient?.rows?.[0]?.sources || {}); }
+
+// Surface triangles and section polygons share the same palette and hover path.
+function drawTransientMap(canvas, frame, {slice, zScale, lo, hi, palette, V}) {
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  let polys = slice ? frame.polys.map((pts, i) => ({pts, T: frame.T[i]})) : [];
+  if (!slice) for (let i = 0, k = 0; i < frame.xy.length; i += 6, k += 3)
+    polys.push({pts: frame.xy.slice(i, i + 6), T: frame.T.slice(k, k + 3)});
+  if (!polys.length) {
+    ctx.fillStyle = "#999";
+    ctx.fillText("No solved material intersects this plane", 20, canvas.height / 2);
+    return {polys, transform: null};
+  }
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const p of polys) for (let i = 0; i < p.pts.length; i += 2) {
+    xmin = Math.min(xmin, p.pts[i]); xmax = Math.max(xmax, p.pts[i]);
+    ymin = Math.min(ymin, p.pts[i + 1]); ymax = Math.max(ymax, p.pts[i + 1]);
+  }
+  if (slice) {
+    const zs = zScale > 0 ? zScale : Math.max(1, (xmax - xmin) * .3 / Math.max(ymax - ymin, 1e-6));
+    polys = polys.map(p => ({pts: p.pts.map((v, i) => i % 2 ? -v * zs : v), T: p.T}));
+    [ymin, ymax] = [-ymax * zs, -ymin * zs];
+  } else if (S.data?.board?.bbox) {
+    [xmin, ymin, xmax, ymax] = S.data.board.bbox;
+  }
+  const scale = Math.min((canvas.width - 40) / Math.max(xmax - xmin, 1e-6), (canvas.height - 40) / Math.max(ymax - ymin, 1e-6));
+  const ox = (canvas.width - (xmax - xmin) * scale) / 2 - xmin * scale;
+  const oy = (canvas.height - (ymax - ymin) * scale) / 2 - ymin * scale;
+  for (const p of polys) {
+    const values = p.T.filter(t => t !== null && Number.isFinite(t));
+    if (!values.length) continue;
+    const f = Math.max(0, Math.min(1, (values.reduce((a, b) => a + b, 0) / values.length - lo) / (hi - lo)));
+    ctx.fillStyle = `rgb(${V.temperatureColor(f, palette).map(Math.round).join(",")})`;
+    ctx.beginPath();
+    for (let i = 0; i < p.pts.length; i += 2) {
+      const x = ox + p.pts[i] * scale, y = oy + p.pts[i + 1] * scale;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  if (!slice && S.data?.board) {
+    const outline = pts => {
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) {
+        const x = ox + pts[i] * scale, y = oy + pts[i + 1] * scale;
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.closePath(); ctx.stroke();
+    };
+    ctx.lineWidth = 1; ctx.strokeStyle = "rgba(255,255,255,.55)";
+    for (const f of S.data.board.footprints || []) if (f.side === frame.side && f.box) outline(f.box);
+    for (const p of S.data.board.outline || []) outline(p);
+  }
+  return {polys, transform: {scale, ox, oy}};
+}
+function transientMapTemperature(canvas, ev, polys, transform) {
+  if (!transform) return null;
+  const rect = canvas.getBoundingClientRect(), {scale, ox, oy} = transform;
+  const x = ((ev.clientX - rect.left) * canvas.width / rect.width - ox) / scale;
+  const y = ((ev.clientY - rect.top) * canvas.height / rect.height - oy) / scale;
+  for (const {pts: p, T} of polys) for (let j = 2; j + 3 < p.length; j += 2) {
+    const d = (p[j + 1] - p[j + 3]) * (p[0] - p[j + 2]) + (p[j + 2] - p[j]) * (p[1] - p[j + 3]);
+    if (Math.abs(d) < 1e-15) continue;
+    const a = ((p[j + 1] - p[j + 3]) * (x - p[j + 2]) + (p[j + 2] - p[j]) * (y - p[j + 3])) / d;
+    const b = ((p[j + 3] - p[1]) * (x - p[j + 2]) + (p[0] - p[j + 2]) * (y - p[j + 3])) / d;
+    const c = 1 - a - b;
+    if (a >= -1e-6 && b >= -1e-6 && c >= -1e-6 && [T[0], T[j / 2], T[j / 2 + 1]].every(Number.isFinite))
+      return a * T[0] + b * T[j / 2] + c * T[j / 2 + 1];
+  }
+  return null;
+}
+function cardTransient() {
+  AN.disposeTransient?.(); AN.disposeTransient = null;
+  const r = AN.data?.results?.transient;
+  const hasAir = !!r?.airflow_model && r.air_view !== false;
+  $("#transientResults").innerHTML = r ? `
+    <h3>Transient results</h3>
+    <p class="hint">Select a time step to update the temperatures and board view.</p>
+    ${r.airflow_model === "fixed_velocity" ? '<p class="hint">Air and board temperatures evolve with the reference velocity and turbulence held fixed. Flow and buoyancy do not change with time.</p>' : r.airflow_model === "fixed_h" ? '<p class="hint">Cooling coefficients and surrounding air temperatures stay at their reference values throughout the thermal transient.</p>' : ""}
+    <div class="row tight"><button id="trPlay" ${r.stale ? "disabled" : ""}>Play</button>
+    <input id="trSlider" type="range" min="0" max="${r.frame_times_s.length - 1}" value="0" ${r.stale ? "disabled" : ""} aria-label="Transient frame time" style="flex:1;min-width:8rem"><span id="trTime" aria-live="polite"></span></div>
+    <div class="cards" id="trValues"></div>
+    <div class="two"><div class="col"><div class="box"><h3>Heat sources</h3><table class="data" id="trSources"></table></div></div>
+    <div class="box viewbox"><div class="row tight"><h3>Temperature</h3>
+      <div class="seg" id="trView"><button data-view="top">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d" class="on">3D</button></div>
+      <label>palette <select id="trPalette"><option value="inferno">Inferno</option><option value="viridis">Viridis</option><option value="plasma">Plasma</option><option value="turbo">Turbo</option><option value="blue-white-red">Cool to Hot</option></select></label></div>
+      <div class="row tight hidden" id="trSliceCtl">
+        <label>through <select id="trSliceSrc"><option value="">Board centre</option>${refsForTransient().map(ref => `<option value="${esc(ref)}">${esc(ref)}</option>`).join("")}</select></label>
+        <label>direction <select id="trSliceAx"><option value="x">along x</option><option value="y">along y</option></select></label>
+        <label>offset <input id="trSliceOffset" type="number" value="0" step="0.1" style="width:5em"> mm</label>
+        <label>z × <input id="trSliceZ" type="number" min="0.1" step="0.1" placeholder="auto" style="width:5em"></label></div>
+      <div class="row tight" id="tr3dCtl"><label>thickness × <input id="tr3dZ" type="number" value="1" min="1" max="50" style="width:4em"></label>
+        <button id="trTop">Top view</button><button id="trBottom">Bottom view</button><button id="trIso">3D view</button></div>
+      ${hasAir ? `<div id="trAirCtl" class="row tight">
+        <label>Air section <select id="trAirPlane"><option value="along">Along flow</option><option value="across">Across flow</option><option value="level">Horizontal</option><option value="off">Off</option></select></label>
+        <label>through <select id="trAirThrough"><option value="">Board centre</option>${refsForTransient().map(ref => `<option value="${esc(ref)}">${esc(ref)}</option>`).join("")}</select></label>
+        <label>height <input id="trAirLevel" type="number" value="1" step="0.1" style="width:5em"> mm above board</label>
+        <label>field <select id="trAirField"><option value="T">Temperature</option><option value="speed">Speed</option></select></label>
+        <label class="chk"><input id="trAirArrows" type="checkbox" checked> arrows</label>
+        <label class="chk"><input id="trAirOwn" type="checkbox" checked> own colour scale</label>
+      </div><p id="trAirNote" class="hint"></p>` : ""}
+      <canvas id="trMap" class="hidden" width="900" height="500" style="width:100%;max-height:500px;object-fit:contain" aria-label="Transient temperature map"></canvas>
+      <div id="tr3dWrap"><div id="tr3d" class="v3d res viewer" aria-label="Transient 3D temperature viewer"></div><p id="tr3dHover" class="hint">Drag to rotate · Ctrl + wheel to zoom</p></div>
+      <p id="trMapHover" class="hint hidden" aria-live="polite"></p>
+      <div id="trLegend" class="legend hidden"><span id="trMin"></span><div class="bar" id="trBar"></div><span id="trMax"></span><span>°C</span></div>
+      <div class="row tight"><label class="chk"><input id="trAuto" type="checkbox" checked> auto range (whole history)</label>
+        <label>min <input id="trLo" type="number" step="any" style="width:6em" disabled> °C</label>
+        <label>max <input id="trHi" type="number" step="any" style="width:6em" disabled> °C</label></div>
+      <p id="trFrameInfo" class="hint">${r.stale ? "The reference case changed; run General solve again to view temperatures." : ""}</p>
+    </div></div>
+    <details class="box" id="trHistory"><summary>Temperature and power over time</summary>
+      <div class="two"><div><h3>Temperature over time</h3><div id="trChart"></div></div><div><h3>Power over time</h3><div id="trPowerChart"></div></div></div>
+      <div class="row tight"><button id="trCsv">Export CSV</button><span class="hint">${r.rows.length - 1} steps · ${fmt(r.seconds, 1)} s computing · total heat capacity ${fmt(r.capacity_J_K, 3)} J/K</span></div>
+      <p class="hint">Mean temperature is weighted by heat capacity. Stored energy is relative to the uniform initial temperature.</p>
+      ${r.natural ? `<p class="hint">Natural convection updates from the previous step. Reduce the time step to check its effect on the history.</p>` : ""}
+    </details>` : `<div class="box"><h3>Transient results</h3><p>No transient results for this case yet. Run General solve in Solve to view temperatures at each time step.</p><button id="trRun">Go to Solve ›</button></div>`;
+  if (!r) { $("#trRun").onclick = () => setStep(6); return; }
+  const refs = Object.keys(r.rows[0].sources), x = r.rows.map((v) => v.time_s);
+  const drawHistory = () => {
+  Charts.line($("#trChart"), [
+    ...refs.map((ref) => ({ name: ref, x, y: r.rows.map((v) => v.sources[ref]) }))], { xlabel: "time, s", ylabel: "temperature, °C", yunit: "°C" });
+  // Left limits preserve jumps while drawing ramps as sloped segments.
+  const powerRefs = Object.keys(r.rows[0].source_power_W || {});
+  const powerSeries = ref => {
+    const px = [], py = [], value = v => ref ? v.source_power_W[ref] : v.power_W;
+    r.rows.forEach((v, i) => {
+      if (i) { px.push(v.time_s); py.push(ref ? v.source_power_before_W[ref] : v.power_before_W ?? value(r.rows[i - 1])); }
+      px.push(v.time_s); py.push(value(v));
+    });
+    return {name: ref || (powerRefs.length ? "Total" : "Source power"), x: px, y: py};
+  };
+  Charts.line($("#trPowerChart"), [powerSeries(), ...powerRefs.map(powerSeries)], { xlabel: "time, s", ylabel: "power, W", yunit: "W" });
+  };
+  drawHistory();
+  $("#trHistory").ontoggle = () => { if ($("#trHistory").open) drawHistory(); };
+  const powerRefs = Object.keys(r.rows[0].source_power_W || {});
+  $("#trCsv").onclick = () => Charts.csv(`transient_${AN.case}.csv`, ["time_s", "power_W", "Tmin_C", "Tmax_C", "Tmean_C", "stored_energy_J", ...refs.map((ref) => `${ref}_Tmax_C`), ...powerRefs.map(ref => `${ref}_power_W`)],
+    r.rows.map((v) => [v.time_s, v.power_W, v.T_min_C, v.T_max_C, v.T_mean_C, v.energy_J, ...refs.map((ref) => v.sources[ref]), ...powerRefs.map(ref => v.source_power_W[ref])]));
+  if (r.stale) return;
+  const canvas = $("#trMap"), slider = $("#trSlider"), play = $("#trPlay"), info = $("#trFrameInfo"), time = $("#trTime");
+  const caseName = AN.case, projectPath = S.path;
+  $("#trPalette").value = S.tempPalette || "inferno";
+  $("#trAuto").checked = true;
+  $("#trLo").value = r.temperature_range_C[0]; $("#trHi").value = r.temperature_range_C[1];
+  $("#trSliceAx").value = "x";
+  let mapPolys = [], mapTransform = null;
+  let serial = 0, playing = false, playback = 0, vw = null, view = "3d", side = "top";
+  let active = true, baseRequest = null, baseIndex = null;
+  if (hasAir) {
+    $("#trAirPlane").value = "along"; $("#trAirField").value = "T";
+    $("#trAirThrough").value = "";
+    $("#trAirLevel").value = "1"; $("#trAirOwn").checked = $("#trAirArrows").checked = true;
+  }
+  let airParts = null;
+  const getAir = transientFrameCache(async key => {
+    const [index, plane, pos, field] = JSON.parse(key);
+    const q = {project: projectPath, case: caseName, transient_index: index, plane, pos, field,
+      frame: "board", history: r.frames_file};
+    const response = await fetch("/api/air3d?" + new URLSearchParams(q));
+    if (!response.ok) throw new Error((await response.json()).error);
+    const buffer = await response.arrayBuffer();
+    return {buffer};
+  });
+  const showAir = async (V, index, request) => {
+    if (!hasAir) return;
+    const g = vw._group, plane = $("#trAirPlane").value, note = $("#trAirNote");
+    $("#trAirThrough").disabled = plane === "level" || plane === "off";
+    $("#trAirLevel").disabled = plane !== "level";
+    $("#trAirOwn").disabled = $("#trAirField").value === "speed";
+    const clear = () => {
+      g.children.filter(c => c.userData.airSlice).forEach(c => {
+        g.remove(c); c.traverse(o => { o.geometry?.dispose(); o.material?.dispose?.(); });
+      });
+      colorBar("air", null, $("#tr3d"));
+    };
+    if (plane === "off") { clear(); note.textContent = "Air section off."; vw.render(); return; }
+    try {
+      let pos = plane === "level" ? String(+$("#trAirLevel").value || 1) : "";
+      const ref = $("#trAirThrough").value;
+      if (ref && plane !== "level") {
+        if (!airParts) airParts = api("result", undefined, {project: projectPath, case: caseName}).then(
+          result => result.air_parts || api("airbox", undefined, {project: projectPath}));
+        const parts = await airParts, part = (parts.parts || []).find(p => p.ref === ref);
+        if (part) { const axis = parts.axis ?? 0, k = plane === "along" ? 1 - axis : axis; pos = String((part.box[k] + part.box[k + 3]) / 2); }
+      }
+      const field = $("#trAirField").value, key = i => JSON.stringify([i, plane, pos, field]);
+      const {buffer} = await getAir(key(index));
+      if (!active || request !== serial) return;
+      const h = V.parseAir(buffer).head, own = field === "speed" || $("#trAirOwn").checked;
+      const airRange = r.air_temperature_range_C || h.air_temperature_range_C || [h.T_min, h.T_max];
+      const lo = own ? (field === "speed" ? 0 : airRange[0]) : g.userData.lo;
+      const hi = Math.max(own ? (field === "speed" ? h.speed_scale_m_s ?? h.T_max : airRange[1]) : g.userData.hi, lo + 1e-6);
+      clear();
+      const palette = $("#trPalette").value;
+      // The board group's y scale already applies the thickness exaggeration.
+      const section = V.airSliceGroup(buffer, {cx: g.userData.cx, cy: g.userData.cy, zScale: 1,
+        lo, hi, arrows: $("#trAirArrows").checked, palette});
+      section.userData.airSlice = true; g.add(section);
+      if (own) colorBar("air", {lo, hi, title: field === "speed" ? "air m/s" : "air °C",
+        paint: t => `rgb(${(field === "speed" ? V.viridis(t) : V.temperatureColor(t, palette)).map(Math.round).join(",")})`}, $("#tr3d"));
+      note.textContent = `${r.airflow_model === "fixed_h" ? "Fixed reference air" : `Air at ${fmt(r.frame_times_s[index], 3)} s`} · ${h.label} · ${fmt(h.T_min, 2)}–${fmt(h.T_max, 2)} ${h.unit}. Hover for values.`;
+      vw.render();
+      for (let ahead = 1; ahead <= 2; ahead++) getAir(key((index + ahead) % r.frame_times_s.length)).catch(() => {});
+    } catch (e) {
+      if (!active || request !== serial) return;
+      clear(); note.textContent = e.message; vw.render();
+    }
+  };
+  const getFrame = transientFrameCache(async key => {
+    const [mode, frame, axis, pos] = key.split(":"), index = +frame;
+    if (mode !== "3d") return api("analysis", { project_path: projectPath, case: caseName, kind: "transient_frame", index, side: mode,
+      ...(mode === "slice" ? {axis, pos: +pos} : {}) });
+    if (!baseRequest) { baseIndex = index; baseRequest = transientScene(projectPath, caseName, index, r.temperature_range_C); }
+    try {
+      const base = await baseRequest;
+      return index === baseIndex ? base : transientScene(projectPath, caseName, index, r.temperature_range_C, true);
+    } catch (error) { baseRequest = null; throw error; }
+  });
+  AN.disposeTransient = () => { active = false; serial++; playing = false; playback++; vw?.dispose(); vw = null; };
+  const show = async () => {
+    const request = ++serial, index = +slider.value;
+    time.textContent = `Loading ${fmt(r.frame_times_s[index], 3)} s…`;
+    try {
+      const mode = view === "3d" ? "3d" : side;
+      const plane = mode === "slice" ? transientPlane() : "";
+      const frameKey = i => `${mode}:${i}${plane}`;
+      const frame = await getFrame(frameKey(index));
+      if (request !== serial || !active || !canvas.isConnected) return;
+      const range = r.temperature_range_C;
+      let [lo, hi] = $("#trAuto").checked ? range : [+$("#trLo").value, +$("#trHi").value];
+      if (!$("#trAuto").checked && (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo)) {
+        info.textContent = "Colour range: enter a maximum greater than the minimum."; return;
+      }
+      hi = Math.max(hi, lo + 1e-9);
+      const palette = $("#trPalette").value;
+      let V;
+      if (mode === "3d") {
+        const base = await baseRequest;
+        if (request !== serial || !active) return;
+        V = base.V;
+        if (!vw) {
+          vw = V.createViewer($("#tr3d"), { opacity: 1, onHover: hit => {
+            const air = hit?.object?.userData.air ? V.hitAirValue(hit) : null;
+            const temperature = hit && air == null ? V.hitTemperature(vw._group, hit) : null;
+            $("#tr3dHover").textContent = air != null ? `Air: ${fmt(air, 2)} ${hit.object.userData.unit}` : hit ? `${fmt(temperature, 2)} °C` : "Drag to rotate · Ctrl + wheel to zoom";
+            colorBarMark("main", temperature, $("#tr3d"));
+          } });
+          const g = V.resultsScene(base.buffer, { range: { lo, hi }, palette });
+          vw.show(g, { refit: true }); vw._group = g;
+        }
+        Object.assign(vw._group.userData, {lo, hi, palette});
+        V.updateResultsTemperatures(vw._group, frame.values);
+        vw._group.scale.y = Math.max(1, Math.min(50, +$("#tr3dZ").value || 1));
+        vw.render();
+        colorBar("main", {lo, hi, title: "°C",
+          paint: t => `rgb(${V.temperatureColor(t, palette).map(Math.round).join(",")})`,
+          clampLo: lo > range[0], clampHi: hi < range[1], tip: "temperature"}, $("#tr3d"));
+        colorBarMark("main", null, $("#tr3d"));
+        await showAir(V, index, request);
+      } else V = await v3();
+      if (request !== serial || !active) return;
+      const time_s = r.frame_times_s[index];
+      const row = r.rows.find(v => v.time_s === r.frame_times_s[index]);
+      time.textContent = `Step ${index + 1} / ${r.frame_times_s.length} · ${fmt(time_s, 3)} s`;
+      $("#trValues").innerHTML = [["Minimum", row.T_min_C, "°C"], ["Maximum", row.T_max_C, "°C"],
+        ["Mean", row.T_mean_C, "°C"], ["Power", row.power_W, "W"], ["Stored energy", row.energy_J, "J"]]
+        .map(([label, value, unit]) => `<div class="card"><div class="k">${label}</div><div class="v">${fmt(value, 3)} ${unit}</div></div>`).join("");
+      $("#trSources").innerHTML = `<tr><th>Source</th><th>T max °C at ${fmt(time_s, 3)} s</th></tr>` +
+        Object.entries(row.sources).map(([ref, value]) => `<tr><td>${esc(ref)}</td><td>${fmt(value, 3)}</td></tr>`).join("");
+      if (mode !== "3d") {
+        ({polys: mapPolys, transform: mapTransform} = drawTransientMap(canvas, frame, {
+          slice: mode === "slice", zScale: +$("#trSliceZ").value, lo, hi, palette, V,
+        }));
+      }
+      $("#trMin").textContent = fmt(lo, 2); $("#trMax").textContent = fmt(hi, 2);
+      $("#trBar").style.background = `linear-gradient(90deg, ${[0, .14, .29, .43, .57, .71, .86, 1].map(f => `rgb(${V.temperatureColor(f, palette).map(Math.round).join(",")})`).join(",")})`;
+      info.textContent = `${fmt(time_s, 3)} s · ${$("#trAuto").checked ? "whole-history" : "manual"} colour range: ${fmt(lo, 2)}–${fmt(hi, 2)} °C${mode === "slice" ? ` · section ${frame.axis} at ${fmt(frame.pos, 2)} mm` : ""}`;
+      // Only preload the visible mode, with a small memory budget.
+      for (let ahead = 1; ahead <= 2; ahead++) {
+        if (!active) break;
+        getFrame(frameKey((index + ahead) % r.frame_times_s.length)).catch(() => {});
+      }
+    } catch (e) { if (request !== serial || !canvas.isConnected) return; playing = false; playback++; play.textContent = "Play"; time.textContent = "Frame unavailable"; info.textContent = e.message; }
+  };
+  slider.oninput = () => { playing = false; playback++; play.textContent = "Play"; show(); };
+  $$("#trView button").forEach(button => button.onclick = () => {
+    view = button.dataset.view;
+    $$("#trView button").forEach(b => b.classList.toggle("on", b === button));
+    canvas.classList.toggle("hidden", view === "3d");
+    $("#tr3dWrap").classList.toggle("hidden", view !== "3d");
+    $("#trSliceCtl").classList.toggle("hidden", view !== "slice");
+    $("#tr3dCtl").classList.toggle("hidden", view !== "3d");
+    if (hasAir) {
+      $("#trAirCtl").classList.toggle("hidden", view !== "3d");
+      $("#trAirNote").classList.toggle("hidden", view !== "3d");
+    }
+    $("#trMapHover").classList.toggle("hidden", view === "3d");
+    $("#trLegend").classList.toggle("hidden", view === "3d");
+    $("#trMapHover").textContent = "";
+    if (view !== "3d") side = view;
+    show();
+  });
+  function transientPlane() {
+    const axis = $("#trSliceAx").value, ref = $("#trSliceSrc").value;
+    const f = S.data?.board?.footprints?.find(f => f.ref === ref);
+    const box = f?.box || S.data?.board?.bbox || [0, 0, 0, 0];
+    const opposite = f ? 4 : 2;
+    const pos = axis === "x" ? (box[1] + box[opposite + 1]) / 2 : (box[0] + box[opposite]) / 2;
+    return `:${axis}:${pos + (+$("#trSliceOffset").value || 0)}`;
+  }
+  for (const id of ["trSliceSrc", "trSliceAx", "trSliceOffset", "trSliceZ", "tr3dZ", "trLo", "trHi"]) $("#" + id).onchange = show;
+  if (hasAir) for (const id of ["trAirPlane", "trAirThrough", "trAirLevel", "trAirField", "trAirArrows", "trAirOwn"]) $("#" + id).onchange = show;
+  $("#trAuto").onchange = () => {
+    $("#trLo").disabled = $("#trHi").disabled = $("#trAuto").checked; show();
+  };
+  $("#trPalette").onchange = () => {
+    S.tempPalette = $("#trPalette").value;
+    $("#r3dPalette").value = S.tempPalette;
+    try { localStorage.setItem("kt_results_temp_palette", S.tempPalette); } catch (e) { /* storage blocked */ }
+    show();
+  };
+  $("#trTop").onclick = () => vw?.top();
+  $("#trBottom").onclick = () => vw?.bottom();
+  $("#trIso").onclick = () => { if (vw) vw.focus(vw._group); };
+  canvas.onmousemove = ev => {
+    const hit = transientMapTemperature(canvas, ev, mapPolys, mapTransform);
+    $("#trMapHover").textContent = hit === null ? "" : `${fmt(hit, 2)} °C`;
+  };
+  canvas.onmouseleave = () => { $("#trMapHover").textContent = ""; };
+  const tick = async (generation) => {
+    if (!playing || generation !== playback || !canvas.isConnected) return;
+    slider.value = (+slider.value + 1) % r.frame_times_s.length;
+    await show();
+    if (playing && generation === playback && canvas.isConnected) setTimeout(() => tick(generation), 150);
+  };
+  play.onclick = () => { playing = !playing; playback++; play.textContent = playing ? "Pause" : "Play"; if (playing) tick(playback); };
+  show();
 }
 
 // ---------------------------------------------------------------- coupling

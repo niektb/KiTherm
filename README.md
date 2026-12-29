@@ -21,6 +21,9 @@ browser.
 
 **Documentation: <https://samerps.github.io/KiTherm/>**
 
+[Transient simulation](kitherm/docs/TRANSIENT.md): warm-up, cooling and power
+pulses on the mesh, with temperature histories, CSV export and animated maps.
+
 <table>
 <tr>
 <td colspan="2"><a href="docs/summary/kitherm_summary.pdf"><img src="docs/images/kitherm_summary.png" width="100%" alt="KiTherm at a glance: its main features"></a></td>
