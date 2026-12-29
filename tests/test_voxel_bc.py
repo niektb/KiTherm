@@ -37,7 +37,11 @@ def _project(tmp_path, boundaries=None, geometry=None, materials=None):
     d["solver"]["linear_tolerance"] = "auto"
     # These boundary tests use package boxes, independently of STEP models
     # or time-dependence settings selected while trying the example in the app.
+    powers = {"Q2": 2.0, "Q1": 0.5, "L4": 0.5, "U1": 0.5}
     for source in d["sources"]:
+        # Assertions below use this reference load, not the editable example's
+        # current source powers.
+        source["power"] = powers[source["ref"]]
         source.pop("body_model", None)
         source["body"].update(cx=0, cy=0, k=20)
     d["geometry"].update(geometry or {})

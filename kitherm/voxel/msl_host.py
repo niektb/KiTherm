@@ -92,6 +92,15 @@ def compiler():
             try:
                 result = subprocess.run([choice, "--version"], capture_output=True, timeout=5)
                 if result.returncode == 0:
+                    if os.name == "nt":
+                        # Embedded cross-compilers can be on PATH (for example
+                        # arm-none-eabi-g++). Their version command succeeds,
+                        # but their libraries cannot be loaded by Windows.
+                        target = subprocess.run([choice, "-dumpmachine"],
+                                                capture_output=True, timeout=5, text=True)
+                        triple = target.stdout.strip().lower()
+                        if target.returncode or not any(t in triple for t in ("mingw", "windows")):
+                            continue
                     return choice
             except (OSError, subprocess.SubprocessError):
                 if requested:
