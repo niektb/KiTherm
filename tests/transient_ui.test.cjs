@@ -57,8 +57,9 @@ function fixture(stale = false, airflow = null) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test('transient air sections follow time and controls, share cached playback, and show air hover values', async () => {
-  const f = fixture(false, 'fixed_velocity'); await flush(); f.scenes[0].resolve(); await flush();
+for (const model of ['fixed_velocity', 'fixed_h_transient_air']) {
+test(`${model} air sections follow time and controls, share cached playback, and show air hover values`, async () => {
+  const f = fixture(false, model); await flush(); f.scenes[0].resolve(); await flush();
   assert.match(f.element('#transientResults').innerHTML, /id="trAirPlane"/);
   const payload = index => ({byteLength: 128, head: {T_min: 25, T_max: 25 + index,
     air_temperature_range_C: [24, 29], label: 'along flow', unit: '°C'}});
@@ -87,6 +88,7 @@ test('transient air sections follow time and controls, share cached playback, an
   f.element('#trAirPlane').value = 'off'; f.element('#trAirPlane').onchange(); await flush();
   assert.equal(f.element('#trAirNote').textContent, 'Air section off.');
 });
+}
 
 test('mesh transient air is labeled as a fixed reference and obsolete air responses are discarded', async () => {
   const f = fixture(false, 'fixed_h'); await flush(); f.scenes[0].resolve(); await flush();

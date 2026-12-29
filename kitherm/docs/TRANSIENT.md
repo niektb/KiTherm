@@ -207,14 +207,22 @@ Simulated airflow cases support thermal transients on both mesh and voxel
 methods. General Solve first solves the steady airflow reference. Mesh cases
 then advance solid temperatures using the reference cooling coefficients and
 surrounding air temperatures, including the tile-wise solder-mask resistance.
-They do not model changing air temperatures or downstream thermal transport.
+A separate air heat calculation advances air temperatures at each step, with
+heat capacity, conduction and downstream advection, driven by the current board
+surface temperatures (including the mask outer surface). These air temperatures
+are saved for playback and use a colour range across the entire history.
+This mesh air reconstruction is one-way: it does not feed changing air
+temperatures back into the board cooling coefficients. Rerun General Solve
+to replace older histories that contain only the reference air field.
 Voxel cases advance air and solid temperatures together, including air heat
 capacity, conduction and advection, using the native GPU multigrid solver.
 Velocity and turbulent conductivity remain at their reference values. Buoyant
 cases also keep the reference buoyancy-driven flow: physical-time momentum,
 buoyancy feedback and changing turbulence are not modelled. Choose a reference
 airflow appropriate to the power schedule. Older voxel references must be
-solved again to save face velocities.
+solved again to save face velocities. Mesh air steps use SPARTA on the selected
+CPU/GPU backend, with an unsymmetric advection matrix and a reused factorisation
+for unchanged time steps; SciPy is the fallback when SPARTA is unavailable.
 
 Power schedules support independent source waveforms and a linear ramp per event.
 

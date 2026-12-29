@@ -235,9 +235,10 @@ class Stepper:
     A factorisation is reused for identical K and dt. The public step returns
     temperatures in kelvin and checks the nonlinear residual before accepting.
     """
-    def __init__(self, capacity, sigma=5.670374419e-8, kind="scipy-direct", backend=None, log=None):
+    def __init__(self, capacity, sigma=5.670374419e-8, kind="scipy-direct", backend=None, log=None,
+                 symmetric=True):
         from .fem import Linear
-        self.linear = Linear(kind, backend=backend, log=log)
+        self.linear = Linear(kind, backend=backend, log=log, symmetric=symmetric)
         self.capacity, self.sigma = capacity, sigma
         self.key = None
         self.factor = None
@@ -315,12 +316,17 @@ def run(project, case, log=print):
     C = lumped_capacity(tet, diag["V"], c.body, cv, len(X))
     loads = mesh_source_loads(tet, diag["V"], c.body, setup, c.model, c.meta["bodies"])
     powers = {ref: float(values.sum()) for ref, (_, values) in loads.items()}
-    if af.get("enabled"):
-        log("Transient airflow: cooling coefficients and reference air temperatures held fixed")
     T = np.full(len(C), o["initial_C"] + 273.15)
     T[fixed] = Tfix[fixed]
     from .elmer import own_backend
     stepper = Stepper(C, setup["sigma"], kind=fem._default_kind(None), backend=own_backend(project), log=log)
+    air = None
+    if af.get("enabled") and (c.dir / "air_field.npz").exists():
+        from .airbox.transient import AirHistory
+        air = AirHistory(c, physical, o["initial_C"], stepper.linear.kind, own_backend(project), log)
+        log("Transient mesh air: heat transport follows board surface temperatures; "
+            "board cooling coefficients, velocity and turbulence held fixed")
+    air_range = [float(air.T.min() - 273.15), float(air.T.max() - 273.15)] if air else None
     natural_bcs = [b for b in c.meta["bcs"] if b.get("nat_key")]
     groups = []
     base_K, base_f = K, f.copy()
@@ -350,7 +356,8 @@ def run(project, case, log=print):
     previous = analysis.load(project, case, "transient").get("transient", {}).get("frames_file", "")
     filename = f"transient_{uuid.uuid4().hex}.npy"
     path = directory / filename
-    frames = np.lib.format.open_memmap(path, mode="w+", dtype="float32", shape=(len(indices), len(X)))
+    frames = np.lib.format.open_memmap(path, mode="w+", dtype="float32",
+                                     shape=(len(indices), len(X) + (len(air.T) if air else 0)))
     start, frame_index = time.perf_counter(), 0
     log(f"Transient: {len(times)-1} implicit steps, {len(X)} nodes; "
         f"{stepper.linear.kind} {stepper.linear.backend or 'CPU'}")
@@ -369,6 +376,10 @@ def run(project, case, log=print):
                         K = K + boundary.matrix(h)
                         f += h * bc["Te"] * boundary.load
                 T = stepper.step(K, scheduled_load(f, loads, o, left, t), fixed, Tfix, rad, T, float(t - left))
+                if air:
+                    air.step(T, float(t - left))
+                    air_range[0] = min(air_range[0], float(air.T.min() - 273.15))
+                    air_range[1] = max(air_range[1], float(air.T.max() - 273.15))
             solid_T = T[:len(X)]
             rows.append(dict(time_s=float(t), **power_history(o, powers, t),
                              T_min_C=float(solid_T.min() - 273.15), T_max_C=float(solid_T.max() - 273.15),
@@ -376,7 +387,9 @@ def run(project, case, log=print):
                              energy_J=float(C @ (T - (o["initial_C"] + 273.15))),
                              sources={r: float(T[n].max() - 273.15) for r, n in nodes.items() if len(n)}))
             if i in indices:
-                frames[frame_index] = solid_T - 273.15
+                frames[frame_index, :len(X)] = solid_T - 273.15
+                if air:
+                    frames[frame_index, len(X):] = air.T - 273.15
                 frame_times.append(float(t))
                 frame_index += 1
             if i and (i % max(1, (len(times) - 1) // 20) == 0 or i == len(times) - 1):
@@ -385,9 +398,11 @@ def run(project, case, log=print):
         frames = None  # close the memory map before publishing the metadata
         data = analysis.save(project, case, "transient", dict(options=o, rows=rows, frame_times_s=frame_times,
             frames_file=filename, nodes=len(X), capacity_J_K=float(C.sum()), volumetric_capacity_J_m3K=cv,
-            airflow_model="fixed_h" if af.get("enabled") else None,
+            airflow_model="fixed_h_transient_air" if air else "fixed_h" if af.get("enabled") else None,
             air_view=(c.dir / "air_field.npz").exists(),
-            air_capacity_J_K=0.,
+            air_cells=len(air.T) if air else 0,
+            air_capacity_J_K=float(air.capacity.sum()) if air else 0.,
+            air_temperature_range_C=air_range,
             solver=stepper.linear.kind, linear_info=stepper.linear.info,
             seconds=time.perf_counter()-start, natural=bool(groups), radiation=bool(rad),
             reference_T_max_C=float(c.temp.max()), final_reference_difference_K=float(np.max(np.abs(solid_T-273.15-c.temp))),
@@ -463,7 +478,7 @@ def frame_case(project, case, index):
         c.fT = row[c.Tc.size:c.Tc.size + len(c.fT)]
         c.T_min, c.T_max = float(np.nanmin(c.Tc)), float(np.nanmax(c.Tc))
     else:
-        c.temp = values[int(index)]
+        c.temp = values[int(index), :len(c.X)]
     return c, r["frame_times_s"][int(index)]
 
 
@@ -496,11 +511,21 @@ def _saved_air_range(path, mtime_ns, size, offset):
 
 
 def air_payload(project, case, index, plane="along", pos=None, field="T", frame="board"):
-    """Voxel air at the selected thermal step, with the fixed reference velocity."""
+    """Air at the selected thermal step, with the fixed reference velocity."""
     import numpy as np
     r, c, _, values = _frame_data(project, case, index)
     if not r.get("air_cells"):
         raise ValueError("Air temperatures were not saved; run General solve again")
+    if not hasattr(c, "Tc"):
+        from . import analysis, airview
+        air_range = r.get("air_temperature_range_C")
+        if air_range is None:
+            path = analysis.adir(project, case) / r["frames_file"]
+            stat = path.stat()
+            air_range = _saved_air_range(path, stat.st_mtime_ns, stat.st_size, len(c.X))
+        return airview.field_payload(analysis.P.output_dir(project), case, c.model, plane, pos, field, frame,
+            temperatures=values[int(index), len(c.X):], time_s=r["frame_times_s"][int(index)],
+            temperature_range=air_range)
     with np.load(c.air_file, allow_pickle=False) as z:
         temperatures = np.full(z["T"].shape, np.nan, dtype=np.float32)
         fluid = np.isfinite(z["T"])

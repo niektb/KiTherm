@@ -92,10 +92,9 @@ class ViewApi:
         if field not in ("shell", "mesh") and "transient_index" in q:
             from .. import transient as TR
             case = P.safe(q["case"])
-            # Validate the selected history for both methods. Mesh convection
-            # uses the fixed reference air; voxel air evolves at every step.
+            # Validate and serve the selected thermal frame for both methods.
             history, _, _, _ = TR._frame_data(proj, case, int(q["transient_index"]))
-            if history.get("airflow_model") == "fixed_velocity":
+            if history.get("airflow_model") in ("fixed_velocity", "fixed_h_transient_air"):
                 return ("application/octet-stream", TR.air_payload(proj, case, int(q["transient_index"]),
                         q.get("plane", "along"), q.get("pos"), "speed" if field == "speed" else "T", frame))
         if field not in ("shell", "mesh") and (out / P.safe(q["case"]) / "air.npz").exists():

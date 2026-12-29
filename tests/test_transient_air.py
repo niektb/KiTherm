@@ -152,34 +152,97 @@ def mesh_air(tmp_path_factory):
 
 
 def test_mesh_air_history_and_saved_h(mesh_air, monkeypatch):
-    from kitherm import transient as TR, airbox
+    from kitherm import transient as TR, airbox, results, project as P
+    from kitherm.server.api_views import ViewApi
+    import json, struct
     monkeypatch.setenv("KT_LINEAR", "direct")
     mesh_air["solver"]["study"] = {"type": "transient", "transient": {
         "duration_s": 2000., "time_step_s": 100., "initial_C": 25.}}
+    c = results.open_case(P.output_dir(mesh_air), "baseline")
+    reference = (c.dir / "air_field.npz").read_bytes()
     data = TR.run(mesh_air, "baseline", log=lambda _: None)
-    assert data["airflow_model"] == "fixed_h"
-    assert data["air_capacity_J_K"] == 0
+    assert data["airflow_model"] == "fixed_h_transient_air"
+    assert data["air_capacity_J_K"] > 0
+    assert data["air_cells"] > 0
     assert data["rows"][1]["T_max_C"] > 25.
     assert data["final_reference_difference_K"] < .05
-
     assert data["rows"][-1]["T_max_C"] == pytest.approx(data["rows"][-2]["T_max_C"], abs=.01)
-    view = TR.frame(mesh_air, "baseline", len(data["frame_times_s"]) - 1, "top")
-    assert np.isfinite(view["T"]).all()
-    from kitherm.server.api_views import ViewApi
-    from kitherm import airview, project as P
-    import json
-    out = P.output_dir(mesh_air)
-    model = json.loads((out / "model.json").read_text())
-    content_type, served = ViewApi().api_air3d(dict(project=str(mesh_air["_path"]), case="baseline",
-        transient_index="0", plane="level", pos="1", field="T", frame="board"), {})
-    assert content_type == "application/octet-stream"
-    assert served == airview.field_payload(out, "baseline", model, "level", "1", "T", "board")
+    payloads = []
+    for index in (0, len(data["frame_times_s"]) - 1):
+        payload = TR.air_payload(mesh_air, "baseline", index, plane="level", pos=1)
+        size = struct.unpack_from("<I", payload)[0]
+        head = json.loads(payload[4:4 + size])
+        assert head["time_s"] == data["frame_times_s"][index]
+        assert head["air_temperature_range_C"] == data["air_temperature_range_C"]
+        if index == 0:
+            assert head["T_max"] == pytest.approx(25.)
+        else:
+            assert head["T_max"] > 25.
+        content_type, served = ViewApi().api_air3d(dict(project=str(mesh_air["_path"]), case="baseline",
+            transient_index=str(index), plane="level", pos="1", field="T", frame="board"), {})
+        assert content_type == "application/octet-stream"
+        assert served == payload
+        payloads.append(payload)
+        # Appending air nodes must not corrupt board playback or cross sections.
+        for side in ("top", "bottom", "slice"):
+            view = TR.frame(mesh_air, "baseline", index, side)
+            temperatures = np.concatenate(view["T"]) if side == "slice" else np.asarray(view["T"])
+            assert np.isfinite(temperatures).all()
+        assert TR.surface3d(mesh_air, "baseline", index)
+        assert len(TR.frame_case(mesh_air, "baseline", index)[0].temp) == len(c.X)
+    assert payloads[0] != payloads[1]
+    assert (c.dir / "air_field.npz").read_bytes() == reference
+    assert data["air_temperature_range_C"][1] > 25.
     frozen = dict(mesh_air, airflow=dict(mesh_air["airflow"], method="frozen", frozen_case="baseline"))
     airbox.run_frozen(frozen, "frozen", log=lambda _: None)
     data = TR.run(frozen, "frozen", log=lambda _: None)
-    assert data["airflow_model"] == "fixed_h"
-    assert data["air_capacity_J_K"] == 0
+    assert data["airflow_model"] == "fixed_h_transient_air"
+    assert data["air_capacity_J_K"] > 0
     assert data["final_reference_difference_K"] < .05
+
+
+@pytest.mark.parametrize("backend", ["cpu", "gpu"])
+def test_mesh_air_storage_cooling_and_sparta(mesh_air, backend):
+    from kitherm import results, project as P, fem, airflow as A
+    from kitherm.airbox.transient import AirHistory
+    from kitherm.sparta_loader import import_sparta
+    try:
+        sparta = import_sparta()
+    except ImportError as e:
+        pytest.skip(str(e))
+    if backend == "gpu" and not sparta.gpu_available():
+        pytest.skip(sparta.gpu_status())
+    c = results.open_case(P.output_dir(mesh_air), "baseline")
+    direct = AirHistory(c, mesh_air, 25., "scipy-direct", log=lambda _: None)
+    fast = AirHistory(c, mesh_air, 25., "sparta", backend, log=lambda _: None)
+    assert not fast.stepper.linear.symmetric  # advection requires the full matrix
+    assert np.max(abs((direct.K - direct.K.T).data)) > 1e-8
+    free = ~direct.fixed
+    assert free.any()
+    # Independent geometric check of rho cp times total air volume.
+    from kitherm import airview
+    _, field = airview.load_field(c.dir)
+    mesh, _ = airview.air_mesh(c.dir.parent, field["key"])
+    volumes = fem.tet_geometry(mesh["X"] * .001, mesh["bulk"])[0]
+    assert direct.capacity.sum() == pytest.approx(volumes.sum() * A.AIR["rho"] * A.AIR["cp"])
+    # An unheated board and air at the inlet temperature are an equilibrium.
+    cold = np.full(len(c.X), 298.15)
+    assert fast.step(cold, .001) == pytest.approx(298.15, abs=1e-7)
+    hot = np.full(len(c.X), 313.15)
+    for dt in (.001, .001, .01, 1.):
+        actual = fast.step(hot, dt)
+        expected = direct.step(hot, dt)
+        assert actual == pytest.approx(expected, abs=1e-6)
+        if dt == .001:
+            if "factor" in locals():
+                assert fast.stepper.factor is factor
+            factor = fast.stepper.factor
+    stored = np.dot(direct.capacity[free], direct.T[free] - 298.15)
+    assert stored > 0
+    # Cooling starts from retained heat, rather than a rescaled reference field.
+    for dt in (.001, 1., 10.):
+        assert fast.step(cold, dt) == pytest.approx(direct.step(cold, dt), abs=1e-6)
+    assert np.dot(direct.capacity[free], direct.T[free] - 298.15) < stored
 
 @pytest.fixture(scope="module")
 def voxel_air(tmp_path_factory):

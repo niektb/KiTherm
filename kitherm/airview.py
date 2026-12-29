@@ -199,13 +199,15 @@ def shell_payload(out: Path, key: str, model: dict, frame="model") -> bytes:
 
 
 def field_payload(out: Path, case: str, model: dict, plane: str, pos, field="T", frame="board",
-                  arrows_n=(26, 12)) -> bytes:
+                  arrows_n=(26, 12), *, temperatures=None, time_s=None, temperature_range=None) -> bytes:
     """The air's temperature (C) or speed (m/s) on a section, with in-plane
     velocity arrows (Results)."""
     case_dir = Path(out) / case
     T, fm = load_field(case_dir)
     if T is None:
         raise FileNotFoundError("no air field for this case: run it with the airflow simulation (or saved h)")
+    if temperatures is not None:
+        T = np.asarray(temperatures)
     m, meta = air_mesh(out, fm["key"])
     U = velocity(Path(out) / fm["flow_dir"], m.get("bnd_id"))
     if len(U) != len(m["X"]) or len(T) != len(m["X"]):
@@ -234,7 +236,7 @@ def field_payload(out: Path, case: str, model: dict, plane: str, pos, field="T",
         arrows = np.stack([A0[keep], A1[keep]], axis=1)
     P = _frame(model, pts, frame)
     Ar = _frame(model, arrows.reshape(-1, 3), frame).reshape(-1, 2, 3) if len(arrows) else None
-    Tin = float(fm.get("T_in_C") or 25.0)
+    Tin = float(fm.get("T_in_C", 25.0))
     allT = np.asarray(T, float)
     # the stabilised P1 air solve dips below the inlet temperature in thin
     # layers (the 4-layer buck DC-DC board: 0.6 % of the nodes by more than 0.5 K, 2.5 K at worst);
@@ -243,8 +245,12 @@ def field_payload(out: Path, case: str, model: dict, plane: str, pos, field="T",
                  below_half_K_pct=float(100 * np.mean(allT < Tin - 0.5)))
     head = dict(kind="air-field", field=field, unit="°C" if field == "T" else "m/s", label=label, axis=int(axis),
                 undershoot=under,
-                value=float(val), T_min=(max(float(vals.min()), Tin) if field == "T" else float(vals.min())) if len(vals) else 0.0,
+                value=float(val), T_min=(max(float(vals.min()), Tin) if field == "T" and temperatures is None else float(vals.min())) if len(vals) else 0.0,
                 T_max=float(vals.max()) if len(vals) else 1.0, T_in_C=fm.get("T_in_C"),
                 air_T_max=float(vT.max()) if len(vT) else None, speed_max=float(vS.max()) if len(vS) else None,
                 speed_scale_m_s=float(np.linalg.norm(U, axis=1).max()))
+    if time_s is not None:
+        head["time_s"] = float(time_s)
+    if temperature_range is not None:
+        head["air_temperature_range_C"] = list(temperature_range)
     return _pack(head, P, vals, tris, arrows=Ar)

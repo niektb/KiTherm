@@ -239,7 +239,7 @@ function cardTransient() {
   $("#transientResults").innerHTML = r ? `
     <h3>Transient results</h3>
     <p class="hint">Select a time step to update the temperatures and board view.</p>
-    ${r.airflow_model === "fixed_velocity" ? '<p class="hint">Air and board temperatures evolve with the reference velocity and turbulence held fixed. Flow and buoyancy do not change with time.</p>' : r.airflow_model === "fixed_h" ? '<p class="hint">Cooling coefficients and surrounding air temperatures stay at their reference values throughout the thermal transient.</p>' : ""}
+    ${r.airflow_model === "fixed_velocity" ? '<p class="hint">Air and board temperatures evolve with the reference velocity and turbulence held fixed. Flow and buoyancy do not change with time.</p>' : r.airflow_model === "fixed_h_transient_air" ? '<p class="hint">Air temperatures follow the board surface temperatures with heat storage and transport. Board cooling coefficients, airflow velocity and turbulence stay fixed at their reference values; air temperatures do not feed back into board cooling.</p>' : r.airflow_model === "fixed_h" ? '<p class="hint">This older mesh history contains only reference air temperatures. Run General solve again to save air temperatures at each time step.</p>' : ""}
     <div class="row tight"><button id="trPlay" ${r.stale ? "disabled" : ""}>Play</button>
     <input id="trSlider" type="range" min="0" max="${r.frame_times_s.length - 1}" value="0" ${r.stale ? "disabled" : ""} aria-label="Transient frame time" style="flex:1;min-width:8rem"><span id="trTime" aria-live="polite"></span></div>
     <div class="cards" id="trValues"></div>
