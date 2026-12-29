@@ -71,7 +71,7 @@ class Job:
                  else ["--mesh-only"] if self.stage == "airflow-mesh" else [])
             if case and self.stage in ("solve", "report", "blender-export", "adapt", "readapt", "gridcheck",
                                        "coupling", "sweep", "report-pdf", "network", "airflow", "airflow-loop",
-                                       "airflow-frozen"):
+                                       "airflow-frozen", "transient"):
                 cmd += ["--case", case]
             self._emit(f"=== {self.stage} ===")
             try:

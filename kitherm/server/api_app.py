@@ -160,8 +160,10 @@ class AppApi:
         for l in board.stackup:
             if l.type == "dielectric":
                 dk.setdefault(l.name, 0.3)
+        from ..materials import HEAT_CAPACITY, DEFAULTS
         return dict(project=proj, project_path=proj["_path"], saved=Path(proj["_path"]).exists(),
                     board=board_json(board), board_stamp=P.board_stamp(proj), presets=P.SOURCE_PRESETS, materials=P.MATERIALS, material_groups=P.MATERIAL_GROUPS,
+                    material_heat_capacity=HEAT_CAPACITY, capacity_defaults=DEFAULTS,
                     surfaces=P.SURFACES, mesh=mesh_state(proj))
 
     def api_save(self, q, body):

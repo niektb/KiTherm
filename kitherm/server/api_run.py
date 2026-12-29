@@ -28,7 +28,7 @@ class RunApi:
         stages = {"parts": ["parts"], "blender": ["blender-export"],
                   "mesh": ["build"] + (["airflow-mesh"] if air_.get("needed") else []), "solve": ["solve", "report"],
                   "readapt": ["readapt", "report"], "gridcheck": ["gridcheck", "report"],
-                  "coupling": ["coupling"], "sweep": ["sweep"], "report-pdf": ["report-pdf"],
+                  "coupling": ["coupling"], "sweep": ["sweep"], "transient": ["transient"], "report-pdf": ["report-pdf"],
                   "vias": ["vias"], "vias-all": ["vias-all"],
                   "all": (["solve", "report"] if mesh_state(proj)["fresh"] else ["build", "solve", "report"])}[stage]
         if P.method(proj) == "voxel":         # the voxel method: no mesh; the grid is built with each solve
@@ -42,7 +42,7 @@ class RunApi:
                 st_ = ((sv_.get("study") or {}).get("type")) or "general"
                 # the grid check (finer grids until Tmax settles) solves the case itself, pass by pass
                 first = ["adapt"] if st_ == "general" and (sv_.get("adapt") or {}).get("enabled") else ["solve"]
-                stages = first + ["report"] + ([st_] if st_ in ("coupling", "network", "sweep") else [])
+                stages = first + ["report"] + ([st_] if st_ in ("coupling", "network", "sweep", "transient") else [])
                 JOB.start(stages, proj["_path"], body.get("case") or proj.get("case"))
                 return dict(started=stages)
         if stage == "gridcheck":
@@ -51,18 +51,21 @@ class RunApi:
         af = proj.get("airflow") or {}
         method = af.get("method") or "simulation"
         if stage in ("all", "solve") and af.get("enabled") and method == "frozen":
-            JOB.start(["airflow-frozen", "report"], proj["_path"], body.get("case") or proj.get("case"))
-            return dict(started=["airflow-frozen", "report"])
+            st_ = ["airflow-frozen", "report"] + (["transient"] if study == "transient" else [])
+            JOB.start(st_, proj["_path"], body.get("case") or proj.get("case"))
+            return dict(started=st_)
         if stage in ("all", "solve") and af.get("enabled") and method == "simulation":
             # forced air: the board <-> air loop builds a stale mesh itself,
             # solves the board, then board and air in turn (validate allows
-            # the general study only)
+            # general or thermal transient solves)
             st_ = (board_mesh + air_mesh if stage == "all" else []) + ["airflow-loop", "report"]
+            if study == "transient":
+                st_.append("transient")
             JOB.start(st_, proj["_path"], body.get("case") or proj.get("case"))
             return dict(started=st_)
         if stage in ("all", "solve") and study == "general" and ((proj.get("solver") or {}).get("adapt") or {}).get("enabled"):
             stages = ["adapt", "report"]          # meshes and solves itself, pass by pass
-        if stage in ("all", "solve") and study in ("coupling", "network", "sweep"):
+        if stage in ("all", "solve") and study in ("coupling", "network", "sweep", "transient"):
             stages = stages + [study]             # after the case itself (its reference and check)
         JOB.start(stages, proj["_path"], body.get("case") or proj.get("case"))
         return dict(started=stages)
@@ -120,6 +123,10 @@ class RunApi:
         proj = P.load(body["project_path"])
         case = P.safe(body.get("case") or proj.get("case") or "baseline")
         kind = body.get("kind")
+        if kind == "transient_frame":
+            from ..transient import frame
+            return frame(proj, case, int(body.get("index", 0)), body.get("side", "top"),
+                         body.get("axis", "x"), body.get("pos"))
         if kind == "load":
             r = analysis.load(proj, case)
             rp = P.output_dir(proj) / case / "report" / "report.json"

@@ -463,6 +463,7 @@ def write(case_dir, proj, out_air, results_, faces_h, log=print):
                 vtr_vectors={"AirVelocity": np.stack([ux, uy, uz], axis=-1).astype(np.float32)})
     np.savez_compressed(d / "air.npz", T=Tair, ux=ux.astype(np.float32), uy=uy.astype(np.float32),
                         uz=uz.astype(np.float32), blocked=dom["blocked"], T_in_C=T_in,
+                        flow_u=out_air["flow"][0], flow_v=out_air["flow"][1], flow_w=out_air["flow"][2],
                         axis="xy".index(dom["settings"]["inlet"][1]),
                         box=np.array(dom["box"]) * 1e3, z_shift=zs_mm, thickness=float(r.levels[-1]["z1"]),
                         nut=(out_air["nut"].astype(np.float32) if out_air["nut"] is not None else np.zeros(0, np.float32)))

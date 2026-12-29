@@ -21,6 +21,7 @@
     python -m kitherm adapt project.thermal.json [--case NAME] [--passes N] [--again]   # adaptive mesh: coarse start, refine, re-solve (reuses an up-to-date adapted mesh unless --again)
     python -m kitherm coupling project.thermal.json [--case NAME]   # thermal coupling matrix (one solve per source)
     python -m kitherm network project.thermal.json [--case NAME]    # thermal network per source (Rth jc, solder, PCB, ...)
+    python -m kitherm transient project.thermal.json [--case NAME]  # warm-up / cooling / power pulses on a solved mesh or voxel case
     python -m kitherm sweep project.thermal.json [--case NAME] --param ID --values 1,2,3   # parameter sweep
     python -m kitherm report-pdf project.thermal.json [--case NAME]   # PNG plots + report.pdf (needs matplotlib)
     python -m kitherm vias project.thermal.json [--all]   # 2D cells of the via types (materials.via_model; --all: every type)
@@ -342,6 +343,14 @@ def cmd_coupling(proj, case):
         sys.exit(str(e))
 
 
+def cmd_transient(proj, case):
+    from . import analysis
+    try:
+        analysis.transient(proj, _case_name(proj, case), log=_log)
+    except (RuntimeError, ValueError, FileNotFoundError) as e:
+        sys.exit(str(e))
+
+
 def cmd_network(proj, case):
     from . import analysis
     try:
@@ -569,7 +578,7 @@ def main(argv=None):
         from . import parts3d
         return parts3d.main(argv[1:])
     cmds = {"ui", "init", "check", "build", "solve", "report", "run", "adapt", "env", "parts", "clean", "blender-export",
-            "coupling", "sweep", "report-pdf", "network", "vias", "airflow", "setup", "sources", "grid"}
+            "coupling", "sweep", "report-pdf", "network", "transient", "vias", "airflow", "setup", "sources", "grid"}
     if not argv or argv[0] not in cmds:
         argv = ["ui"] + argv
     ap = argparse.ArgumentParser(prog="python -m kitherm")
@@ -669,6 +678,7 @@ def main(argv=None):
          "grid": lambda: cmd_grid(proj, a.case, a.check, a.json),
          "coupling": lambda: cmd_coupling(proj, a.case),
          "network": lambda: cmd_network(proj, a.case),
+         "transient": lambda: cmd_transient(proj, a.case),
          "sweep": lambda: (print("\n".join(f"{x['id']:28s} {x['label']} ({x['value']:g} {x['unit']})"
                                             for x in __import__("kitherm.analysis", fromlist=["x"]).sweep_params(proj)))
                            if a.param == "list" else cmd_sweep(proj, a.case, a.param, a.values)),

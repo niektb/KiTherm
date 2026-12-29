@@ -89,6 +89,15 @@ class ViewApi:
         out = P.output_dir(proj)
         field = q.get("field", "T")
         frame = "board" if q.get("frame") == "board" else "model"
+        if field not in ("shell", "mesh") and "transient_index" in q:
+            from .. import transient as TR
+            case = P.safe(q["case"])
+            # Validate the selected history for both methods. Mesh convection
+            # uses the fixed reference air; voxel air evolves at every step.
+            history, _, _, _ = TR._frame_data(proj, case, int(q["transient_index"]))
+            if history.get("airflow_model") == "fixed_velocity":
+                return ("application/octet-stream", TR.air_payload(proj, case, int(q["transient_index"]),
+                        q.get("plane", "along"), q.get("pos"), "speed" if field == "speed" else "T", frame))
         if field not in ("shell", "mesh") and (out / P.safe(q["case"]) / "air.npz").exists():
             # the voxel method's air: a section of the grid (kitherm.voxel.case.VoxelCase.air_payload)
             c = get_case(proj, P.safe(q["case"]))
@@ -155,6 +164,10 @@ class ViewApi:
 
     def api_view3d(self, q, body):
         proj = P.load(q["project"])
+        if "transient_index" in q:
+            from ..transient import surface3d, surface_temperatures
+            view = surface_temperatures if q.get("temperatures_only") == "1" else surface3d
+            return ("application/octet-stream", view(proj, q["case"], int(q["transient_index"])))
         field = "h" if q.get("field") == "h" else "T"
         return ("application/octet-stream", get_case(proj, q["case"]).surface3d(field=field))
 

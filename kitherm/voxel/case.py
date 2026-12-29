@@ -197,14 +197,23 @@ class VoxelCase:
         return Q
 
     # ---------------------------------------------------------- views
-    def surface3d(self, max_tris=1_500_000, field: str = "T") -> bytes:
-        """The app's 3D surface payload (results.Case.surface3d): one flat value per face."""
+    def _surface_selection(self, max_tris=1_500_000):
         sel = np.ones(len(self.fcell), bool)
         note = ""
         if 2 * sel.sum() > max_tris:                 # keep up / down faces and the parts
             keep = (self.fdir >= 4) | np.char.startswith(np.array(self.groups)[self.fgroup].astype(str), "src_")
             sel &= keep
             note = f"large model: showing {2 * int(sel.sum())} of {2 * len(sel)} surface triangles"
+        return sel, note
+
+    def surface_temperature_indices(self):
+        """Packed saved-frame indices in the 3D surface vertex order."""
+        sel, _ = self._surface_selection()
+        return np.repeat(self.Tc.size + np.flatnonzero(sel), 4)
+
+    def surface3d(self, max_tris=1_500_000, field: str = "T") -> bytes:
+        """The app's 3D surface payload (results.Case.surface3d): one flat value per face."""
+        sel, note = self._surface_selection(max_tris)
         Q = self._quads(sel)
         n = len(Q)
         bx, by = self.to_board(Q[:, :, 0], Q[:, :, 1])
@@ -331,16 +340,21 @@ class VoxelCase:
     def has_air(self) -> bool:
         return self.air_file.exists()
 
-    def air_payload(self, plane="along", pos=None, field="T", frame="board", arrows_n=(26, 12)) -> bytes:
+    def air_payload(self, plane="along", pos=None, field="T", frame="board", arrows_n=(26, 12),
+                    *, temperatures=None, time_s=None, temperature_range=None) -> bytes:
         """The air's temperature (C) or speed (m/s) on a section, with in-plane arrows: the payload of
         airview.field_payload (kind "air-field"), cut from the grid (one rectangle per cell, exact).
         plane: "along" (vertical, along the flow, at pos mm across it, model frame), "across" (normal to
         the flow at pos), "level" (horizontal, pos mm above the board's top face), "x" / "y" / "z"."""
         from ..airview import _pack
-        z = np.load(self.air_file)
-        Ta, ux, uy, uz = z["T"], z["ux"], z["uy"], z["uz"]
-        T_in = float(z["T_in_C"])
-        ax = int(z["axis"])
+        with np.load(self.air_file) as z:
+            Ta, ux, uy, uz = z["T"], z["ux"], z["uy"], z["uz"]
+            T_in = float(z["T_in_C"])
+            ax = int(z["axis"])
+        if temperatures is not None:
+            if temperatures.shape != Ta.shape:
+                raise ValueError("Transient air grid differs; run General solve again")
+            Ta = temperatures
         o = 1 - ax
         t = self._board_thickness()
         if plane in ("x", "y", "z"):
@@ -410,10 +424,15 @@ class VoxelCase:
                                     below_K=float(max(T_in - allT.min(), 0.0)) if len(allT) else 0.0,
                                     below_half_K_pct=float(100 * np.mean(allT < T_in - 0.5)) if len(allT) else 0.0),
                     value=float(val),
-                    T_min=(max(float(vals.min()), T_in) if field == "T" else float(vals.min())) if n else 0.0,
+                    T_min=(float(vals.min()) if time_s is not None else max(float(vals.min()), T_in)
+                           if field == "T" else float(vals.min())) if n else 0.0,
                     T_max=float(vals.max()) if n else 1.0, T_in_C=T_in,
                     air_T_max=float(np.nanmax(Ts)) if n else None, speed_max=float(sp[jj, ii].max()) if n else None,
                     speed_scale_m_s=float(np.sqrt(ux ** 2 + uy ** 2 + uz ** 2).max()))
+        if time_s is not None:
+            head["time_s"] = time_s
+        if temperature_range is not None:
+            head["air_temperature_range_C"] = temperature_range
         Ar = to_frame(arrows.reshape(-1, 3)).reshape(-1, 2, 3) if len(arrows) else None
         return _pack(head, to_frame(pos), vals, tris, arrows=Ar)
 

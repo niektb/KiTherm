@@ -389,7 +389,7 @@ def grid_counter(proj, board=None, settings=None, log=lambda *_: None):
 
 def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e-3,
           xy_lines=(), air=None, face_rows=True, log=print, h_part=None, ratio=1.25, margin=1e-3,
-          dz_body_max=None):
+          dz_body_max=None, heat_capacity=False):
     """Rasterise a KiTherm project (dict from kitherm.project.load) onto a grid with
     in-plane cell size h between mandatory lines (board bbox, source boxes, a
     real part's box and die).
@@ -417,6 +417,21 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
     nz, ny, nx = g.shape
     kx = np.zeros(g.shape); ky = np.zeros(g.shape); kz = np.zeros(g.shape); q = np.zeros(g.shape)
     fill = np.ones(g.shape)
+    cv_grid = np.zeros(g.shape) if heat_capacity else None
+    if heat_capacity:
+        from ..materials import capacity
+        from ..transient import options
+        thermal = options(proj)
+        def cv(key, kind, target=None, k=None):
+            return capacity(proj, key, kind, target, k, thermal["materials"])
+        cu_cv = cv("copper", "copper", k=k_cu)
+        source_data = {src["ref"]: src for src in proj.get("sources") or []}
+        def source_cv(ref, kind, solid=None):
+            src = source_data.get(ref) or {}
+            target = (next((r for r in (src.get("body_model") or {}).get("solids", []) if r["id"] == solid), {})
+                      if solid else src.get("body" if kind == "source" else "attach") or {})
+            key = f"solid:{ref}:{solid}" if solid else f"{kind}:{ref}"
+            return cv(key, kind, target, target.get("k"))
 
     # board level -> z cell range
     zc = g.zc - z_shift
@@ -431,6 +446,8 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
         if L["type"] == "dielectric":
             k = kd_map.get(L["name"], 0.3)
             kx[L["k0"]:L["k1"]] = ky[L["k0"]:L["k1"]] = kz[L["k0"]:L["k1"]] = k
+            if heat_capacity:
+                cv_grid[L["k0"]:L["k1"]] = cv("dielectric:" + L["name"], "dielectric", k=k)
 
     # ---- vias (in the dielectric between their outer lands)
     from .. import via_cell
@@ -453,11 +470,20 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
         Lx, Ly = coverage(polys, xf, yf, s)
         phi = np.clip(Lx / g.dx[None, :], 0, 1).reshape(ny, s, nx).mean(axis=1)
         ks = np.nonzero((zc > z0 * 1e-3) & (zc < z1 * 1e-3))[0]
-        via_maps.append((phi, kv, ks))
+        if heat_capacity:
+            plating = float(mat.get("via_plating", .025))
+            metal = 1 - (max(0., d - 2 * plating) / d) ** 2
+            fill_kind = "pth_fill" if key[3] else "via_fill"
+            via_cv = metal * cu_cv + (1 - metal) * cv(fill_kind, fill_kind, k=mat.get(fill_kind + "_k"))
+        else:
+            via_cv = 0.
+        via_maps.append((phi, kv, ks, via_cv))
         via_cell_mask[ks] |= phi > 0          # cells holding any share of a via (the Grid view)
         for k in ks:
             if cu_cells[k]:
                 continue                     # copper layers: after the copper (below)
+            if heat_capacity:
+                cv_grid[k] = phi * via_cv + (1 - phi) * cv_grid[k]
             kd = kz[k]
             beta = (kv - kd) / (kv + kd)
             kxy = kd * (1 + phi * beta) / (1 - phi * beta)
@@ -485,16 +511,21 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
         frac[L["name"]] = f
         for k in range(L["k0"], L["k1"]):
             kx[k], ky[k], kz[k] = kx_l, ky_l, kz_l
+            if heat_capacity:
+                backing = 0. if outer else cv("dielectric:" + lv[i - 1]["name"], "dielectric", k=k_fill)
+                cv_grid[k] = f * cu_cv + (1 - f) * backing
             if outer:
                 fill[k] = f
             if face_rows:                       # sub-row face conductances (see face_G_inplane)
                 Gxl, Gyl = face_G_inplane(polys, xf, yf, s, k_cu, k_fill, g.dz[k])
                 G_over[k] = (Gxl, Gyl)
     # a via barrel through an inner copper layer's clearance: at least the via's kz there
-    for phi, kv, ks in via_maps:
+    for phi, kv, ks, via_cv in via_maps:
         for k in ks:
             if cu_cells[k] and 0 < k < nz - 1:
                 kz[k] = np.maximum(kz[k], phi * kv + (1 - phi) * kz[k])
+                if heat_capacity:
+                    cv_grid[k] = phi * via_cv + (1 - phi) * cv_grid[k]
     # board outline: columns outside it hold no board
     outl = [[_poly_m(lp, cx, cy) for lp in board.outline]]
     Lx, _ = coverage(outl, xf, yf, s)
@@ -502,12 +533,16 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
     kb0, kb1 = lv[0]["k0"], lv[-1]["k1"]
     for k in range(kb0, kb1):
         kx[k][~inside_board] = ky[k][~inside_board] = kz[k][~inside_board] = 0.0
+        if heat_capacity:
+            cv_grid[k][~inside_board] = 0.
     t3 = time.perf_counter()
 
     # ---- attach and bodies
     sources = {}
     tags = {}
     for sd in srcs:
+        if heat_capacity:
+            attach_cv, body_cv = source_cv(sd["ref"], "attach"), source_cv(sd["ref"], "source")
         up = sd["side"] == "top"
         zb = (levels[-1]["z1"] if up else levels[0]["z0"]) * 1e-3
         sgn = 1 if up else -1
@@ -523,6 +558,8 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
                 sel = fa > 0
                 kx[k][sel], ky[k][sel], kz[k][sel] = ax_[sel], ay_[sel], az_[sel]
                 fill[k][sel] = fa[sel]
+                if heat_capacity:
+                    cv_grid[k][sel] = fa[sel] * attach_cv
                 att[k] = sel
             # where no copper lies under the attach, it reaches down through the
             # outer copper level to the laminate (as model/construct.py does for box sources)
@@ -531,7 +568,9 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
                 cu = [[_poly_m(lp, cx, cy) for lp in loops] for loops in cu_polys.get(L["name"], [])]
                 for k in range(L["k0"], L["k1"]):
                     m_ = _fill_gap([[p_] for p_ in sd["fill_pads"]], cu, k_cu, sd["ka"], g, k, s, kx, ky, kz, fill,
-                                   G_over if face_rows else None)
+                                   G_over if face_rows else None,
+                                   cv_grid=cv_grid, cv_cu=cu_cv if heat_capacity else 0.,
+                                   cv_attach=attach_cv if heat_capacity else 0.)
                     att[k] |= m_
         Lx, Ly = coverage([[sd["outline"]]], xf, yf, s)
         fb = np.clip(Lx / g.dx[None, :], 0, 1).reshape(ny, s, nx).mean(axis=1)
@@ -539,21 +578,33 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
         for k in kb_cells:
             kx[k][inside] = ky[k][inside] = kz[k][inside] = sd["kb"]
             body[k] = inside
+            if heat_capacity:
+                cv_grid[k][inside] = body_cv
         vol = g.volumes()
         vb = vol * body
         if vb.sum() > 0:
             q += sd["power"] * vb / vb.sum()
         sources[sd["ref"]] = dict(body=body, attach=att, power=sd["power"], side=sd["side"],
                                   z_body=(zs0 + z_shift, zs1 + z_shift))
+        if heat_capacity:
+            ix = np.flatnonzero(vb)
+            sources[sd["ref"]]["heat_load"] = (ix, sd["power"] * vb.ravel()[ix] / vb.sum() if len(ix) else np.array([]))
         tags[f"src_{sd['ref']}"] = body
         tags[f"att_{sd['ref']}"] = att
     for p in parts:
-        own, att = partgrid.fill_part(p, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage)
+        cvs = ([source_cv(p["ref"], "source", sd["id"]) for sd in p["solids"]] +
+               [source_cv(p["ref"], "attach")]) if heat_capacity else None
+        source_heat = np.zeros_like(q) if heat_capacity else None
+        own, att = partgrid.fill_part(p, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage,
+                                     cv_grid=cv_grid, capacities=cvs, source_heat=source_heat)
         body = np.any(list(own.values()), axis=0)
         ks_ = np.nonzero(body.any((1, 2)))[0]
         sources[p["ref"]] = dict(body=body, attach=att, power=sum(sd["power"] for sd in p["solids"]), side=p["side"],
                                  z_body=(float(g.zf[ks_[0]]), float(g.zf[ks_[-1] + 1])), solids=own,
                                  names={sd["id"]: sd["name"] for sd in p["solids"]})
+        if heat_capacity:
+            ix = np.flatnonzero(source_heat)
+            sources[p["ref"]]["heat_load"] = (ix, source_heat.ravel()[ix])
         tags[f"src_{p['ref']}"] = body
         tags[f"att_{p['ref']}"] = att
     t4 = time.perf_counter()
@@ -565,6 +616,13 @@ def build(proj, h=0.2e-3, s=4, nz_cu=1, dz_diel=0.2e-3, n_attach=1, dz_body=0.5e
         G_over[k] = (Gxl * (ib[:, :-1] & ib[:, 1:]), Gyl * (ib[:-1, :] & ib[1:, :]))
     m = Model(g, kx, ky, kz, q, tags, fill)
     m.G_over = G_over
+    if heat_capacity:
+        if thermal["bodies"]:
+            raise ValueError("Transient voxel: use material heat capacity assignments in Materials & geometry; mesh volume overrides are not supported")
+        cv_grid[~act] = 0.
+        m.capacity = cv_grid * g.volumes()
+        if not np.all(np.isfinite(m.capacity)) or np.any(m.capacity[act] <= 0):
+            raise ValueError("Transient voxel: every active cell needs positive heat capacity")
     info = dict(cells=g.size, active=int(m.active.sum()), grid=g.describe(), vias=n_via,
                 via_groups=len(groups), z_shift=z_shift,
                 frame=dict(cx_mm=cx, cy_mm=cy, W=W, H=H))
@@ -659,7 +717,8 @@ def via_conductivities(proj, levels, groups, log=print):
     return out, rows
 
 
-def _fill_gap(fill_polys, cu_polys, k_cu, ka, g, k, s, kx, ky, kz, fill, G_over):
+def _fill_gap(fill_polys, cu_polys, k_cu, ka, g, k, s, kx, ky, kz, fill, G_over,
+              cv_grid=None, cv_cu=0., cv_attach=0.):
     """Fill the outer copper level's cells under fill_polys with attach material
     (conductivity ka) where they hold no copper. The cells are sampled on s x s
     sub-cells (empty, copper or attach); a cell's kx is its sub-rows in parallel,
@@ -700,6 +759,9 @@ def _fill_gap(fill_polys, cu_polys, k_cu, ka, g, k, s, kx, ky, kz, fill, G_over)
     for arr, val in ((kx, kx_w), (ky, ky_w), (kz, kz_w), (fill, fr)):
         a = arr[k][win]
         a[has] = val[has]
+    if cv_grid is not None:
+        cv_w = np.array([0., cv_cu, cv_attach])[L].mean(axis=(1, 3))
+        cv_grid[k][win][has] = cv_w[has]
     out[win] = has
     if G_over is not None and k in G_over:
         Gx, Gy = G_over[k]

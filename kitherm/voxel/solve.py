@@ -97,6 +97,45 @@ def _solve(op, b, x0, tol, solver):
     return solve_refined_native(op, b, backend=solver, x0=x0, tol=tol, pre=2, post=2)
 
 
+def boundary_conditions(groups, prts, ta, tf0=None, rad_lin=None):
+    """Boundary operators shared by steady and transient conduction."""
+    Ta = ta + 273.15
+    tf0 = tf0 or {}
+    bcs = []
+    for ip, p in enumerate(prts):
+        for gname in p["groups"]:
+            f = groups.get(gname)
+            if f is None:
+                continue
+            if p["type"] == "flux":
+                bcs.append((f, "flux", {"q": float(p.get("q", 0.0)), "name": gname, "part": ip}))
+                continue
+            hc = float(p.get("h") or 0.0)
+            eps = float(p.get("emissivity") or 0.0)
+            th = float(p.get("T", ta)) - ta
+            if p["type"] == "fixed" and not p.get("via_interface"):
+                bcs.append((f, "fixed", {"theta": th, "name": gname, "part": ip}))
+                continue
+            key = (ip, gname)
+            if eps > 0 and rad_lin is not None:          # linearised at a solved case: exact there
+                Tf = np.asarray(rad_lin(f), float)
+                hr = eps * SIGMA * (Tf ** 2 + Ta ** 2) * (Tf + Ta)
+                hn = hc + hr
+                tref = (hc * (th + Ta) + hr * Ta) / hn
+                bcs.append((f, "conv", {"h": hn, "theta": tref - Ta, "name": gname, "eps": eps, "hc": hc,
+                                        "theta_air": th, "key": key, "part": ip, "rad_lin": True}))
+            elif eps > 0:
+                T0 = tf0.get(key, np.full(len(f.cell), Ta + 20.0))
+                hn = hc + 4 * eps * SIGMA * T0 ** 3
+                tref = (hc * (th + Ta) + eps * SIGMA * (3 * T0 ** 4 + Ta ** 4)) / hn
+                bcs.append((f, "conv", {"h": hn, "theta": tref - Ta, "name": gname, "eps": eps, "hc": hc,
+                                        "theta_air": th, "key": key, "part": ip}))
+            else:
+                bcs.append((f, "conv", {"h": hc, "theta": th, "name": gname, "eps": 0.0, "hc": hc,
+                                        "theta_air": th, "key": key, "part": ip}))
+    return bcs
+
+
 def solve_project(proj, solver=None, tol=1e-9, log=print, frozen_h=None, rad_tol=1e-4, max_rad=30, grid=None,
                   rad_lin=None):
     """-> (res, raster, theta, recs, prts). solver: None (the GPU backend),
@@ -136,38 +175,7 @@ def solve_project(proj, solver=None, tol=1e-9, log=print, frozen_h=None, rad_tol
         prts = SU.parts(proj, groups, split, op_mask, info, nat_h)
         tf0, last_tf = {}, {}
         for _ in range(max_rad):
-            bcs = []
-            for ip, p in enumerate(prts):
-                for gname in p["groups"]:
-                    f = groups.get(gname)
-                    if f is None:
-                        continue
-                    if p["type"] == "flux":
-                        bcs.append((f, "flux", {"q": float(p.get("q", 0.0)), "name": gname, "part": ip}))
-                        continue
-                    hc = float(p.get("h") or 0.0)
-                    eps = float(p.get("emissivity") or 0.0)
-                    th = float(p.get("T", ta)) - ta
-                    if p["type"] == "fixed" and not p.get("via_interface"):
-                        bcs.append((f, "fixed", {"theta": th, "name": gname, "part": ip}))
-                        continue
-                    key = (ip, gname)
-                    if eps > 0 and rad_lin is not None:          # linearised at a solved case: exact there
-                        Tf = np.asarray(rad_lin(f), float)
-                        hr = eps * SIGMA * (Tf ** 2 + Ta ** 2) * (Tf + Ta)
-                        hn = hc + hr
-                        tref = (hc * (th + Ta) + hr * Ta) / hn
-                        bcs.append((f, "conv", {"h": hn, "theta": tref - Ta, "name": gname, "eps": eps, "hc": hc,
-                                                "theta_air": th, "key": key, "part": ip, "rad_lin": True}))
-                    elif eps > 0:
-                        T0 = tf0.get(key, np.full(len(f.cell), Ta + 20.0))
-                        hn = hc + 4 * eps * SIGMA * T0 ** 3
-                        tref = (hc * (th + Ta) + eps * SIGMA * (3 * T0 ** 4 + Ta ** 4)) / hn
-                        bcs.append((f, "conv", {"h": hn, "theta": tref - Ta, "name": gname, "eps": eps, "hc": hc,
-                                                "theta_air": th, "key": key, "part": ip}))
-                    else:
-                        bcs.append((f, "conv", {"h": hc, "theta": th, "name": gname, "eps": 0.0, "hc": hc,
-                                                "theta_air": th, "key": key, "part": ip}))
+            bcs = boundary_conditions(groups, prts, ta, tf0, rad_lin)
             ta0 = time.perf_counter()
             op, b, recs = assemble(r.model, bcs)
             ta1 = time.perf_counter()

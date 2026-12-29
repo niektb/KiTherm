@@ -116,8 +116,8 @@ def unsupported(proj: dict) -> list[str]:
     if air.get("enabled") and ((proj.get("solver") or {}).get("adapt") or {}).get("enabled"):
         out.append("Voxel method: the grid check (finer grids until Tmax settles) does not refine the air yet; "
                    "turn the grid check off (Solve step) or the airflow off")
-    if st != "general" and air.get("enabled"):
-        out.append(f"Voxel method: with the air simulated, only the general study runs (not '{st}'): board, "
+    if st not in ("general", "transient") and air.get("enabled"):
+        out.append(f"Voxel method: with the air simulated, only general and transient solves run (not '{st}'): board, "
                    "parts and air together are not linear in the powers. Pick the general study (Solve step)")
     return out
 

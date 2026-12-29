@@ -695,6 +695,21 @@ class Case:
         return float((self.temp[self.T[mask]].mean(axis=1) * w).sum() / w.sum()) if w.sum() > 0 else float("nan")
 
     # ---------------------------------------------------------------- views
+    def _surface_triangles(self, max_tris=1_500_000):
+        tri, grp = self.tri, self.tri_group
+        note = ""
+        if len(tri) > max_tris:              # keep up/down faces and the heat sources only
+            nz = np.abs(self.tri_n[:, 2])
+            gs = self.tri_group.astype(str)       # forced-air tiles of parts: <air tile>@src_<REF>_...
+            keep = (nz > 0.9) | np.char.startswith(gs, "src_") | (np.char.find(gs, "@src_") >= 0)
+            tri, grp = tri[keep], grp[keep]
+            note = f"large model: showing {len(tri)} of {len(self.tri)} surface triangles (top, bottom and heat sources)"
+        return tri, grp, note
+
+    def surface_temperature_indices(self):
+        """Saved-frame node order matching the temperature surface payload."""
+        return np.unique(self._surface_triangles()[0].reshape(-1))
+
     def surface3d(self, max_tris=1_500_000, field: str = "T") -> bytes:
         """Boundary surface + a value per node as one binary payload: uint32
         header length, JSON header (padded to 4 bytes), float32 xyz (board mm:
@@ -704,14 +719,7 @@ class Case:
         transfer coefficient (W/m2K) each surface group got (results.json
         "surfaces"; NaN where no convection boundary acts), one flat value per
         triangle (the triangles do not share nodes then)."""
-        tri, grp = self.tri, self.tri_group
-        note = ""
-        if len(tri) > max_tris:              # keep up/down faces and the heat sources only
-            nz = np.abs(self.tri_n[:, 2])
-            gs = self.tri_group.astype(str)       # forced-air tiles of parts: <air tile>@src_<REF>_...
-            keep = (nz > 0.9) | np.char.startswith(gs, "src_") | (np.char.find(gs, "@src_") >= 0)
-            tri, grp = tri[keep], grp[keep]
-            note = f"large model: showing {len(tri)} of {len(self.tri)} surface triangles (top, bottom and heat sources)"
+        tri, grp, note = self._surface_triangles(max_tris)
         if field == "h":
             f = self.dir / "results.json"
             res = json.loads(f.read_text()) if f.exists() else self.analyse()

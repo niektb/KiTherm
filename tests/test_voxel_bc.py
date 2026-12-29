@@ -26,13 +26,20 @@ GREASE = {"name": "thermal grease", "t": 0.05, "k": 3}
 def _project(tmp_path, boundaries=None, geometry=None, materials=None):
     from kitherm import project as P
     src = ROOT / "examples" / "buck_dcdc"
-    shutil.copytree(src, tmp_path / "buck", ignore=shutil.ignore_patterns("thermal_sim"))
+    shutil.copytree(src, tmp_path / "buck", ignore=shutil.ignore_patterns("thermal_sim*", "*.thermal.json"))
     pp = tmp_path / "buck" / "buck_dcdc.thermal.json"
-    d = json.loads(pp.read_text())
+    d = json.loads((src / "buck_dcdc.thermal.json").read_text())
     d.update(method="voxel", voxel={"cell_mm": 1.0, "dz_part_mm": 0.5})
     d["geometry"]["copper_source"] = "builtin"
     # These cases test fixed grids, independent of the example's grid check.
     d["solver"]["adapt"]["enabled"] = False
+    d["solver"]["study"] = {"type": "general"}
+    d["solver"]["linear_tolerance"] = "auto"
+    # These boundary tests use package boxes, independently of STEP models
+    # or time-dependence settings selected while trying the example in the app.
+    for source in d["sources"]:
+        source.pop("body_model", None)
+        source["body"].update(cx=0, cy=0, k=20)
     d["geometry"].update(geometry or {})
     d["materials"].update(materials or {})
     if boundaries is not None:

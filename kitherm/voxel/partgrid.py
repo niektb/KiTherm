@@ -159,7 +159,7 @@ def _window(f, lo, hi):
     return i0, max(i0 + 1, i1)
 
 
-def fill_part(part, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage=None):
+def fill_part(part, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage=None, cv_grid=None, capacities=None, source_heat=None):
     """Write one part into the grid. zc: cell mid-heights from the board's bottom (m).
 
     Each cell layer is sampled on s x s sub-cells per cell (at the layer's
@@ -225,6 +225,9 @@ def fill_part(part, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage=None):
         main = cnt.argmax(0)
         # empty sub-cells of a filled cell take its main material
         Lf = np.where(L < 0, main[:, None, :, None], L)
+        if cv_grid is not None:
+            cv_w = np.asarray(capacities)[Lf].mean(axis=(1, 3))
+            cv_grid[k][win][filled] = cv_w[filled]
         K = ks_all[Lf]                                                          # [my, s, mx, s]
         kx_w = (s / (1.0 / K).sum(axis=3)).mean(axis=1)                         # rows of series, in parallel
         ky_w = (s / (1.0 / K).sum(axis=1)).mean(axis=2)
@@ -243,5 +246,8 @@ def fill_part(part, g, zc, xf, yf, s, kx, ky, kz, q, fill, coverage=None):
             v = vol * share[sd["id"]]
             if v.sum() <= 0:
                 raise ValueError(f"{part['ref']}: '{sd['name']}' makes heat but fills no cell; use smaller cells")
-            q += sd["power"] * v / v.sum()
+            heat = sd["power"] * v / v.sum()
+            q += heat
+            if source_heat is not None:
+                source_heat += heat
     return own, att

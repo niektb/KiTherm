@@ -538,6 +538,8 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
         errs.append("Board orientation must be 'horizontal' or 'vertical'.")
     if project.get("geometry", {}).get("solder_mask") not in (None, "board", "none"):
         errs.append("Solder mask must be 'board' or 'none'.")
+    from .materials import validate as validate_materials
+    errs.extend(validate_materials(project))
     mat = project.get("materials", {})
     if mat.get("finish_emissivity") is not None and not 0 <= float(mat["finish_emissivity"]) <= 1:
         errs.append("Finish emissivity must be between 0 and 1.")
@@ -589,8 +591,11 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
     if g and not (len(g) == 2 and 0 <= float(g[0]) < float(g[1])):
         errs.append("Copper grading distances: near must be >= 0 and less than far.")
     st = ((project.get("solver") or {}).get("study") or {})
-    if st.get("type", "general") not in ("general", "coupling", "network", "sweep"):
+    if st.get("type", "general") not in ("general", "coupling", "network", "sweep", "transient"):
         errs.append(f"unknown study type {st.get('type')!r} (Solve step: What to run)")
+    if st.get("type") == "transient":
+        from .transient import validate as validate_transient
+        errs.extend(validate_transient(project))
     if st.get("type") == "sweep":
         sw = st.get("sweep") or {}
         vals = sw.get("values") or []
@@ -618,8 +623,8 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
         method = airbox.settings(project).get("method")
         if method == "quick":
             pass                    # a normal solve with one h: every study works
-        elif study != "general":
-            errs.append(f"Airflow: only the general study runs with the airflow simulated (not '{study}'); "
+        elif study not in ("general", "transient"):
+            errs.append(f"Airflow: only general and transient solves run with the airflow simulated (not '{study}'); "
                         "set Airflow to Off in Boundary conditions or pick the general study (Solve step)")
         if method != "quick" and (sv.get("adapt") or {}).get("enabled") and (project.get("method") or "mesh").lower() != "voxel":
             errs.append("Airflow: the adaptive mesh is not combined with the airflow simulation yet; turn one "

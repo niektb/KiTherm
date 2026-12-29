@@ -101,6 +101,19 @@ def test_later_solid_wins_where_solids_overlap():
     assert own["s1"][0:2, 2:6, 2:6].all()
 
 
+def test_part_source_load_keeps_mixed_cell_power_and_other_sources():
+    from kitherm.voxel import partgrid as PG
+    g = _grid(n=4, nz=1)
+    a = dict(id="a", name="die A", k=100., power=2., tri=_box(0, 1.5e-3, 0, 4e-3, 0, 1e-3))
+    b = dict(id="b", name="die B", k=100., power=1., tri=_box(1.5e-3, 4e-3, 0, 4e-3, 0, 1e-3))
+    kx, ky, kz, fill, source_heat = (np.zeros(g.shape) for _ in range(5))
+    q = np.full(g.shape, .25)  # Existing heat from another source.
+    PG.fill_part(_part([a, b]), g, g.zc, g.xf, g.yf, 4, kx, ky, kz, q, fill, source_heat=source_heat)
+    assert q - .25 == pytest.approx(source_heat)
+    assert source_heat.sum() == pytest.approx(3.)
+    assert source_heat[0, 0] == pytest.approx([2 / 6, 1 / 6 + 1 / 20, 1 / 10, 1 / 10])
+
+
 def test_mixed_cell_conducts_like_its_materials():
     """A cell half tab, half moulding (split along x): along x the halves are
     in series, along y and z in parallel."""
@@ -165,3 +178,17 @@ def test_attach_fill_reaches_the_laminate():
     # in-plane between two attach cells: k t w / dx
     assert G[0][0][3, 3] == pytest.approx(58.0 * 35e-6 * 0.5e-3 / 0.5e-3)
     assert G[0][0][3, 6] == 0.0 and not m[3, 7]           # past the attach: air
+
+
+def test_mixed_solid_capacity_uses_volume_fractions():
+    from kitherm.voxel import partgrid as PG
+    g = _grid(n=4, nz=1)
+    mould = dict(id="s1", name="moulding", k=1., power=0., tri=_box(0, 4e-3, 0, 4e-3, 0, 1e-3))
+    tab = dict(id="s2", name="tab", k=100., power=0., tri=_box(0, 1.5e-3, 0, 4e-3, 0, 1e-3))
+    kx, ky, kz, q, fill, cv = (np.zeros(g.shape) for _ in range(6))
+    PG.fill_part(_part([mould, tab]), g, g.zc, g.xf, g.yf, 4, kx, ky, kz, q, fill,
+                 cv_grid=cv, capacities=[2e6, 4e6, 3e6])
+    assert cv[0, 2, 0] == pytest.approx(4e6)
+    assert cv[0, 2, 1] == pytest.approx(3e6)
+    assert cv[0, 2, 2] == pytest.approx(2e6)
+    assert np.sum(cv * g.volumes()) == pytest.approx(2e6 * 10e-9 + 4e6 * 6e-9)

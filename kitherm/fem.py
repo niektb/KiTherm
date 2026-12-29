@@ -457,12 +457,20 @@ class Linear:
             kw.update(refinement_steps=0)
         return sparta.analyze(A, **kw)
 
-    def _sparta(self, A, b):
+    def _sparta(self, A, b, refactor=True):
         import warnings
         from scipy import sparse
         from .sparta_loader import import_sparta
         sparta = import_sparta()      # noqa: F841  (loaded; _analyze uses it)
         L = sparse.tril(A, format="csc") if self.symmetric else sparse.csc_matrix(A)
+        # Natural convection and radiation may change the sparsity pattern.
+        # Numeric refactorization alone is safe only for an unchanged pattern.
+        pattern = getattr(self, "_sparta_pattern", None)
+        if self.F is not None and (pattern is None or pattern[0] != L.shape or
+                not np.array_equal(pattern[1], L.indptr) or not np.array_equal(pattern[2], L.indices)):
+            self.F.destroy()
+            self.F = None
+        self._sparta_pattern = (L.shape, L.indptr.copy(), L.indices.copy())
         t = time.perf_counter()
         if self.F is None:
             self.F = self._analyze(L)
@@ -473,7 +481,7 @@ class Linear:
             except Exception:      # noqa: BLE001
                 pass
             self.F.factorize()
-        else:
+        elif refactor:
             self.F.factorize(matrix=L)
         if self.backend == "cpu":
             return np.real(self.F.solve(b))
@@ -562,12 +570,34 @@ class Linear:
                  f"{time.perf_counter() - t:.0f} s")
         return x
 
+    def solve_reused(self, A, b, x0=None):
+        """Solve repeatedly on an immutable matrix, reusing its numeric factor.
+
+        A new matrix object triggers refactorization. SPARTA retains its symbolic
+        analysis when the sparsity matches, and checks every GPU solution.
+        """
+        from scipy.sparse.linalg import splu
+        same = A is getattr(self, "_reused_A", None)
+        t = time.perf_counter()
+        if self.kind == "sparta":
+            x = self._sparta(A, b, refactor=not same)
+        elif self.kind == "scipy-direct":
+            if not same:
+                self.F = splu(A.tocsc())
+            x = self.F.solve(b)
+        else:
+            return self.solve(A, b, x0)
+        self._reused_A = A
+        self.info.setdefault("linear_s", []).append(time.perf_counter() - t)
+        return x
+
     def solve_many(self, A, bs):
         """Solve A x = b for each b in bs on one factor of A (a generator, so
         only one solution is held at a time). SPARTA: one factorisation, then
         back-substitutions; on the GPU each solve is checked as in _sparta and
         a failed one goes through _sparta again (equilibration, then the CPU).
         SciPy: one SuperLU factor (CG solves each in turn)."""
+        self._reused_A = None
         from scipy import sparse
         from scipy.sparse import linalg as sla
         it = iter(bs)
@@ -600,6 +630,7 @@ class Linear:
 
     def solve(self, A, b, x0=None):
         """x0: a starting guess, used by the low-memory (iterative) solver only."""
+        self._reused_A = None
         from scipy import sparse
         from scipy.sparse import linalg as sla
         t = time.perf_counter()

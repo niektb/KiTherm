@@ -12,6 +12,7 @@ process get their own settings file (and HOME).
 
     python -m pytest tests/test_server_api.py -v
 """
+import copy
 import json
 import sys
 import threading
@@ -269,6 +270,61 @@ def test_post_guards(app):
     code, _, data = app.call("/api/save", b"{not json")
     assert code == 400 and b"bad JSON" in data
     assert app.call("/index.html", b"{}")[0] == 404
+
+
+@pytest.mark.parametrize("method", ["mesh", "voxel"])
+def test_transient_job_and_frame_api(app, method, monkeypatch):
+    original = copy.deepcopy(app.proj)
+    proj = copy.deepcopy(original)
+    proj["method"] = method
+    if method == "voxel":
+        import shutil
+        if shutil.which("g++") is None:
+            pytest.skip("needs a C++ compiler for the voxel kernel shim")
+        monkeypatch.setenv("KITHERM_VOXEL_BACKEND", "shim")
+        proj["voxel"] = {"cell_mm": 2., "dz_part_mm": 1., "dz_dielectric_mm": .8, "backend": "auto"}
+    proj["solver"]["study"] = {"type": "transient", "transient": {
+        "duration_s": 3, "time_step_s": 1,
+        "schedule": [{"time_s": 0, "factor": 1}, {"time_s": 1.5, "factor": 0}]}}
+    try:
+        r = app.json("/api/run", dict(project=proj, project_path=str(app.pp), stage="solve", case="transientweb"))
+        assert r["started"] == ["solve", "report", "transient"]
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            state = app.json("/api/job?since=0")
+            if not state["running"]:
+                break
+            time.sleep(.2)
+        assert not state["running"] and state["returncode"] == 0, "\n".join(state["lines"])[-2000:]
+        body = dict(project_path=str(app.pp), case="transientweb")
+        saved = app.json("/api/analysis", dict(body, kind="load"))["results"]["transient"]
+        assert not saved["stale"] and saved["rows"][-1]["time_s"] == 3
+        assert saved["rows"][-1]["power_W"] == 0
+        for side in ("top", "bottom"):
+            frame = app.json("/api/analysis", dict(body, kind="transient_frame", index=0, side=side))
+            assert frame["time_s"] == 0 and frame["T_max"] == pytest.approx(25)
+        for axis in ("x", "y"):
+            section = app.json("/api/analysis", dict(body, kind="transient_frame", index=0, side="slice", axis=axis))
+            assert section["polys"] and section["time_s"] == 0
+            assert all(t == pytest.approx(25) for row in section["T"] for t in row)
+        assert "cross-section axis" in app.json("/api/analysis", dict(body, kind="transient_frame", side="slice", axis="z"), status=400)["error"]
+        assert "Invalid transient frame" in app.json("/api/analysis", dict(body, kind="transient_frame", index=999), status=400)["error"]
+        import struct
+        for index in (0, len(saved["frame_times_s"])-1):
+            query = urllib.parse.urlencode(dict(project=str(app.pp), case="transientweb", transient_index=index))
+            code, headers, payload = app.call("/api/view3d?" + query)
+            assert code == 200
+            size = struct.unpack_from("<I", payload)[0]
+            head = json.loads(payload[4:4+size])
+            assert head["T_max"] == pytest.approx(25) if index == 0 else head["T_max"] > 25
+            code, _, temperatures = app.call("/api/view3d?" + query + "&temperatures_only=1")
+            offset = 4 + size + head["nodes"] * 12
+            assert code == 200 and temperatures == payload[offset:offset + head["nodes"] * 4]
+        assert app.call("/api/view3d?" + urllib.parse.urlencode(dict(project=str(app.pp), case="transientweb", transient_index=999)))[0] == 400
+        proj["solver"]["study"]["transient"]["time_step_s"] = 0
+        assert "Transient:" in app.json("/api/run", dict(project=proj, project_path=str(app.pp), stage="solve"), status=400)["error"]
+    finally:
+        P.save(original, app.pp)
 
 
 def test_job_solve_and_report(app):

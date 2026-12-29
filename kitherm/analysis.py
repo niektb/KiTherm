@@ -9,6 +9,7 @@ runs on its own: each one is started by the user.
               the case at its own powers; at other powers it is approximate
   sweep       one setting (a power, a boundary's h / T / q, a conductivity,
               via plating) over a list of values, one solve each
+  transient   implicit temperature history and saved maps on a solved mesh or voxel case
   profile     temperature along lines on the top / bottom map or a section
   probes      temperature at named 3D points in the model
   components  temperature on the board under every footprint; area by
@@ -23,13 +24,15 @@ so every variant solves on the existing mesh. Variant cases are named
 "_<tag>" (hidden from the case list); only the small extract each analysis
 needs is kept and the variant's case folder is removed.
 
-Results: thermal_sim/<case>/analysis/<kind>.json (+ .npz).
+Results: thermal_sim/<case>/analysis/<kind>.json (+ .npz / .npy).
 """
 from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -37,7 +40,12 @@ import numpy as np
 
 from . import project as P
 
-KINDS = ("coupling", "sweep", "components", "compare", "heatpaths", "profile", "probes", "network")
+KINDS = ("coupling", "sweep", "components", "compare", "heatpaths", "profile", "probes", "network", "transient")
+
+
+def transient(proj, case, log=print):
+    from .transient import run
+    return run(proj, case, log=log)
 
 
 # ---------------------------------------------------------------- storage
@@ -57,7 +65,17 @@ def solve_stamp(proj: dict, case: str) -> float | None:
 
 def save(proj: dict, case: str, kind: str, data: dict) -> dict:
     data = dict(data, kind=kind, case=case, created=time.time(), solve_stamp=solve_stamp(proj, case))
-    (adir(proj, case) / f"{kind}.json").write_text(json.dumps(data, indent=1))
+    directory = adir(proj, case)
+    # Publish only complete JSON: the browser can read while a job finishes.
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False) as f:
+            name = f.name
+            json.dump(data, f, indent=1)
+        os.replace(name, directory / f"{kind}.json")
+    finally:
+        if name:
+            Path(name).unlink(missing_ok=True)
     return data
 
 
@@ -74,7 +92,8 @@ def load(proj: dict, case: str, kind: str | None = None) -> dict:
                 r = json.loads(f.read_text())
             except ValueError:
                 continue
-            r["stale"] = bool(st and r.get("solve_stamp") and abs(st - r["solve_stamp"]) > 1)
+            r["stale"] = (st != r.get("solve_stamp") if k == "transient" else
+                          bool(st and r.get("solve_stamp") and abs(st - r["solve_stamp"]) > 1))
             out[k] = r
     return out
 
