@@ -20,6 +20,9 @@ def _project(tmp_path, **air):
         shutil.copy(EX / f, tmp_path / f)
     path = tmp_path / "buck_dcdc.thermal.json"
     proj = P.load(path)
+    # These tests exercise the mesh airflow path regardless of the example's solver settings.
+    proj["method"] = "mesh"
+    proj.setdefault("solver", {}).setdefault("adapt", {})["enabled"] = False
     proj["airflow"] = dict(enabled=True, method="simulation", inlet="-x", speed_m_s=1.0, **air)
     P.save(proj, path)
     return P.load(path), path
