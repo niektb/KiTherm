@@ -18,6 +18,12 @@
        applies); exit code 0 within every limit, 3 over a limit, 2 a limit
        that names no source, 1 any other error. --json: the report as JSON
        on stdout (the log goes to stderr). --quiet: problems and summaries only.
+    python -m kitherm current project.thermal.json [--temp C] [--size MM] [--json]
+       voltage drop and copper loss of the nets with a current (no thermal solve)
+    python -m kitherm current project.thermal.json set NET PAD=AMPS PAD=rest [--ripple]
+       amps into the copper at each pad (L4.2=10; negative: out of it; rest: what
+       the others leave); --ripple: amps RMS, beside the net's DC
+    python -m kitherm current project.thermal.json list | remove NET
     python -m kitherm adapt project.thermal.json [--case NAME] [--passes N] [--again]   # adaptive mesh: coarse start, refine, re-solve (reuses an up-to-date adapted mesh unless --again)
     python -m kitherm coupling project.thermal.json [--case NAME]   # thermal coupling matrix (one solve per source)
     python -m kitherm network project.thermal.json [--case NAME]    # thermal network per source (Rth jc, solder, PCB, ...)
@@ -133,6 +139,7 @@ def cmd_solve(proj, case):
 
 def cmd_solve_voxel(proj, case):
     from .version import text
+    from .current.heat import Runaway
     from .voxel import VoxelUnavailable
     _log(f"kitherm {text()}")
     errs = P.validate(proj)
@@ -141,7 +148,7 @@ def cmd_solve_voxel(proj, case):
     from .voxel.solve import run
     try:
         run(proj, case, log=_log)
-    except VoxelUnavailable as e:
+    except (VoxelUnavailable, Runaway) as e:
         sys.exit(f"error: {e}")
 
 
@@ -174,6 +181,10 @@ def cmd_report(proj, case, as_json=False, limits=None):
                             for s, row in zip(r["sources"], (chk or {}).get("rows") or [{}] * len(r["sources"]))],
                    boundaries=[dict(name=b["name"], heat_out_W=b["heat_out_W"]) for b in r["boundaries"]],
                    notes=r.get("notes") or [], results=str(c.dir / "results.json"))
+        if r.get("copper"):
+            from .current import heat
+            out["copper_loss_W"] = r["copper"]["loss_W"]
+            out["copper"] = heat.summary(r["copper"])
         if chk:
             out.update(ok=chk["ok"], unmatched_limits=chk["unmatched"])
         print(json.dumps(_rounded(out), indent=1, default=float), flush=True)
@@ -269,6 +280,40 @@ def cmd_sources(proj, words, power=None, preset=None):
         print(f"  {s['ref']:>8}  {P.source_power(s):g} W  {s.get('preset', '')}  "
               f"{float(b['w']):.2f} x {float(b['h']):.2f} x {float(b['t']):.2f} mm"
               + ("  (3D part model)" if P.step_model(s) else ""))
+
+
+def cmd_current(proj, words, T=20.0, size=None, ripple=False, as_json=False, save=False):
+    """`kitherm current PROJECT [list | set NET PAD=AMPS ... | remove NET]`;
+    with no word: solve them."""
+    from . import cli_tools as C
+    from .current import run as R
+    from .current import spec, view
+    act = words[0] if words else "solve"
+    if size is not None and size <= 0:
+        sys.exit("current: --size must be above 0")
+    if act not in ("solve", "list", "set", "remove") or (act in ("set", "remove") and len(words) < 2):
+        sys.exit("current: use  list,  set NET PAD=AMPS PAD=rest [--ripple]  or  remove NET")
+    try:
+        if act == "solve":
+            r = (view.check if save else R.run)(proj, T, size or R.SIZE, log=_log)
+            print(json.dumps(r, indent=1, default=float) if as_json else R.text(r), flush=True)
+            return
+        if act == "set":
+            e = C.set_current(proj, words[1], words[2:], "ripple" if ripple else "dc")
+            errs = spec.validate(dict(currents=[e]), P.load_board(proj))
+            if errs:
+                sys.exit("current set: " + "\n  ".join(errs))
+        elif act == "remove" and not C.remove_current(proj, words[1]):
+            sys.exit(f"current remove: no current is set on net {words[1]}")
+        if act != "list":
+            P.save(proj, proj["_path"])
+        for e in proj.get("currents") or []:
+            print(f"{spec.label(e)}: " + ", ".join(f"{p['pad']} {a:+g}A" for p, a in zip(e["pads"], spec.amps(e)))
+                  + ("" if e.get("enabled", True) else "  (off)"))
+        if not proj.get("currents"):
+            print("no currents")
+    except (ValueError, RuntimeError) as e:
+        sys.exit(f"error: {e}")
 
 
 def cmd_adapt(proj, case, passes=None, again=False):
@@ -399,9 +444,10 @@ def cmd_airflow(proj, case=None, mesh_only=False, loop=False, frozen=False, buoy
     case's board temperatures. buoyancy: the project's airflow.buoyancy
     turned on for this run."""
     from . import airbox
+    from .current.heat import Runaway
     try:
         _cmd_airflow(airbox, proj, case, mesh_only, loop, frozen, buoyancy)
-    except airbox.FlowNotSettled as e:
+    except (airbox.FlowNotSettled, Runaway) as e:
         print(f"ERROR: {e}", flush=True)       # the browser shows this line (Run step)
         sys.exit(3)
 
@@ -569,19 +615,24 @@ def main(argv=None):
         from . import parts3d
         return parts3d.main(argv[1:])
     cmds = {"ui", "init", "check", "build", "solve", "report", "run", "adapt", "env", "parts", "clean", "blender-export",
-            "coupling", "sweep", "report-pdf", "network", "vias", "airflow", "setup", "sources", "grid"}
+            "coupling", "sweep", "report-pdf", "network", "vias", "airflow", "setup", "sources", "grid", "current"}
     if not argv or argv[0] not in cmds:
         argv = ["ui"] + argv
     ap = argparse.ArgumentParser(prog="python -m kitherm")
     ap.add_argument("cmd", choices=sorted(cmds))
     ap.add_argument("path", nargs="?")
-    ap.add_argument("words", nargs="*", help="sources: list | add REFS | set REFS | remove REFS")
+    ap.add_argument("words", nargs="*", help="sources: list | add REFS | set REFS | remove REFS; "
+                    "current: list | set NET PAD=AMPS PAD=rest | remove NET")
+    ap.add_argument("--temp", type=float, default=20.0, help="current: the copper's temperature in C (default 20)")
+    ap.add_argument("--size", type=float, help="current: the largest triangle in mm (default 0.5)")
+    ap.add_argument("--ripple", action="store_true", help="current set: ripple, in amps RMS, instead of DC")
+    ap.add_argument("--save", action="store_true", help="current: keep the result for the app's Current in copper tab")
     ap.add_argument("--case")
     ap.add_argument("--method", choices=P.METHODS, help="build, solve, run, report: mesh or voxel, for this run "
                     "(default: the project's \"method\", else mesh)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--json", action="store_true", help="env, report, run, grid: the report as JSON")
+    ap.add_argument("--json", action="store_true", help="env, report, run, grid, current: the report as JSON")
     ap.add_argument("--check", action="store_true",
                     help="grid: solve on grids x 1.5 and x 0.75 too and estimate the grid error (voxel method)")
     ap.add_argument("--limit", action="append",
@@ -605,9 +656,9 @@ def main(argv=None):
     ap.add_argument("--again", action="store_true",
                     help="adapt: start over from the coarse mesh instead of reusing the adapted mesh")
     a = ap.parse_args(argv)
-    if a.words and a.cmd != "sources":
+    if a.words and a.cmd not in ("sources", "current"):
         ap.error(f"unexpected arguments: {' '.join(a.words)}")
-    LOG.update(quiet=a.quiet, stderr=a.json and a.cmd in ("report", "run"))
+    LOG.update(quiet=a.quiet, stderr=a.json and a.cmd in ("report", "run", "current"))
     if a.quiet:
         os.environ["KITHERM_QUIET"] = "1"         # kitherm/model: Gmsh prints errors only (its own warnings go)
 
@@ -665,6 +716,7 @@ def main(argv=None):
          "report": lambda: cmd_report(proj, a.case, a.json, a.limit),
          "run": lambda: cmd_run(proj, a.case, a.json, a.limit),
          "sources": lambda: cmd_sources(proj, a.words, a.power, a.preset),
+         "current": lambda: cmd_current(proj, a.words, a.temp, a.size, a.ripple, a.json, a.save),
          "adapt": lambda: cmd_adapt(proj, a.case, a.passes, a.again),
          "grid": lambda: cmd_grid(proj, a.case, a.check, a.json),
          "coupling": lambda: cmd_coupling(proj, a.case),

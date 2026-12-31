@@ -49,7 +49,7 @@ voxel-cuda = ["cupy-cuda13x[ctk]>=14,<15"]
 kitherm = "kitherm.__main__:main"
 
 [tool.setuptools]
-packages = ["kitherm", "kitherm.airbox", "kitherm.blender", "kitherm.model", "kitherm.parts3d", "kitherm.server", "kitherm.voxel"]
+packages = ["kitherm", "kitherm.airbox", "kitherm.blender", "kitherm.current", "kitherm.model", "kitherm.parts3d", "kitherm.server", "kitherm.voxel"]
 
 [tool.setuptools.dynamic]
 version = {attr = "kitherm.version.__version__"}

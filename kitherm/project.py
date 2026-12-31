@@ -384,6 +384,20 @@ def output_dir(project: dict) -> Path:
     return (base / project.get("output_dir", "thermal_sim")).resolve()
 
 
+def dielectric_k(materials: dict, layer: str | None = None) -> tuple[float, float]:
+    """(in-plane, through-plane) conductivity of a dielectric layer (W/mK);
+    without a layer: the mean over all of them. materials.dielectric_k holds
+    the through-plane value and, unless materials.dielectric_k_inplane has one
+    for the layer, the in-plane value too. (The glass weave carries heat along
+    the board: FR4 is about 0.3 through it and 0.5 to 0.9 along it.)"""
+    kz, kxy = materials.get("dielectric_k") or {}, materials.get("dielectric_k_inplane") or {}
+    if layer is None:
+        ks = [dielectric_k(materials, n) for n in kz] or [(0.3, 0.3)]
+        return sum(k[0] for k in ks) / len(ks), sum(k[1] for k in ks) / len(ks)
+    k = float(kz.get(layer, 0.3))
+    return float(kxy.get(layer) or k), k
+
+
 def interface_resistance(bc: dict) -> float:
     """Area resistance (m2K/W) of the layers between a fixed-temperature
     boundary and the board: solder mask, TIM, gap pad... (bc["interface"]:
@@ -465,6 +479,8 @@ def selected_nets(project: dict, board: kicad.Board):
 
 def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
     """Problems that would stop the simulation (empty list = OK)."""
+    from .current import spec
+
     errs = []
     if board is None:
         try:
@@ -472,12 +488,14 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
         except Exception as e:      # noqa: BLE001
             return [f"cannot read board: {e}"]
     refs = {f.ref for f in board.footprints}
-    if not project.get("sources"):
-        errs.append("No heat sources or passive parts: pick a component and give at least one source positive power.")
-    elif not any(source_power(s) > 0 for s in project.get("sources", [])):
-        errs.append("No heat is being generated: give at least one heat source positive power.")
+    sources = project.get("sources", [])
+    if not spec.enabled(project):
+        if not sources:
+            errs.append("No heat sources or passive parts: add a source with positive power or enable a copper current.")
+        elif not any(source_power(s) > 0 for s in sources):
+            errs.append("No heat is being generated: give a heat source positive power or enable a copper current.")
     seen = set()
-    for s in project.get("sources", []):
+    for s in sources:
         if s["ref"] not in refs:
             errs.append(f"Heat source {s['ref']} is not on the board.")
         if s["ref"] in seen:
@@ -509,9 +527,11 @@ def validate(project: dict, board: kicad.Board | None = None) -> list[str]:
             errs.append(f"{s['ref']}: 'pads only' contact needs an attach thickness > 0 (the solder).")
         if s["attach"]["t"] > 0 and s["attach"]["k"] <= 0:
             errs.append(f"{s['ref']}: attach conductivity must be > 0.")
+    if project.get("currents"):
+        errs += spec.validate(project, board)
     used = {}
     has_sink = False
-    refs_src = [s["ref"] for s in project.get("sources", [])]
+    refs_src = [s["ref"] for s in sources]
     for bc in project.get("boundaries", []):
         if bc["type"] not in BC_TYPES:
             errs.append(f"Boundary '{bc['name']}': unknown type {bc['type']}.")

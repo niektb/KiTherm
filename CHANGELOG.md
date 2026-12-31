@@ -36,6 +36,25 @@ New:
   and its licence and notices (SPARTA is AGPL-3.0-or-later, used
   unmodified; `kitherm/licenses/sparta/`). `KT_SPARTA_AUTOFETCH=0` turns
   the automatic fetch off.
+- **Voltage drop and copper loss from the command line.** `kitherm current`
+  takes the current at a net's pads (DC, and ripple in amps RMS beside it)
+  and gives the net's voltage drop, resistance and loss, its current density
+  and each via's current. It solves KiCad's exact copper on every layer in
+  seconds, with no thermal mesh.
+- **Joule heating.** The thermal runs add those losses as heat where they
+  arise, tracks, planes and via barrels, in the mesh and the voxel method.
+  The copper's resistance follows its temperature, and a current with no
+  steady temperature stops the run. Needs the SPARTA solver. The mesh is
+  finer along the tracks of nets with a current, and the adaptive mesh
+  follows the copper's temperature too. Checked against a measured board and
+  the IPC-2152 charts (`case_studies/current_in_copper`).
+- **Currents in the app.** Heat sources has a tab *Current in copper*: click
+  the pads, type the amps, and *Check copper* shows the drop, loss and
+  current density without a thermal run. Results show the current density and
+  voltage of every copper layer, and tables of the nets and vias; the PDF
+  report has them too.
+- **FR4's in-plane conductivity** can differ from the one through the board
+  (Materials & geometry, *in-plane*). Without it, results are as before.
 
 Changes:
 
@@ -51,6 +70,7 @@ Changes:
 
 Fixes:
 
+- A heat source's Width, Length and Thickness were missing from its card.
 - Voxel grid step with the air simulated: the preview showed the board's
   grid (board and parts at the Grid step's cell size) instead of the grid
   the air run solves on. It now shows the air run's grid: the air box,
