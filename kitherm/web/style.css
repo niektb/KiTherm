@@ -785,7 +785,10 @@ body:not(.voxel) .voxelonly { display: none !important; }
 .boardview .cupad.on { stroke: var(--sel); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .boardview .cupad:hover { stroke: var(--sel); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 .boardview .cuchip { pointer-events: none; }
-.boardview .cuchip text { fill: #fff; font-weight: 700; text-anchor: middle; }
+.boardview .cuchip-bg { fill-opacity: .75; }
+.boardview .cuchip text { fill: #fff; font-weight: 700; text-anchor: middle; text-shadow: 0 1px 2px #0008; }
+.boardview .cuchip-grip { fill: transparent; pointer-events: all; cursor: grab; }
+.boardview .cuchip-grip:active { cursor: grabbing; }
 #matTable .inpl { margin-left: 0.75rem; white-space: nowrap; font-size: var(--fs-s); color: var(--muted); }
 #matTable .inpl input { width: 5.5em; }
 .cuviatab { max-height: 24rem; overflow: auto; }

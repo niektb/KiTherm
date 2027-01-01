@@ -3,7 +3,7 @@
 // pads, how many amps, Check copper) and the current density and voltage views
 // of Results. The pictures come from the server one copper layer at a time
 // (kitherm/current/view.py) and are coloured here.
-const CU = { tab: "parts", net: null, kind: "dc", mode: "pads", layer: null, state: null, T: null, pics: new Map(), dir: new WeakMap(), shown: null };
+const CU = { tab: "parts", net: null, kind: "dc", mode: "pads", layer: null, state: null, T: null, pics: new Map(), labelPositions: new Map(), dir: new WeakMap(), shown: null };
 const CU_IN = "#15803d", CU_OUT = "#2563eb";
 const VIRIDIS = ["#440154", "#46327e", "#365c8d", "#277f8e", "#1fa187", "#4ac16d", "#a0da39", "#fde725"];
 const CU_LUT = (() => {
@@ -72,7 +72,7 @@ function cuTotal() {
 }
 // Heat sources, after renderStep2 has drawn the parts
 function renderCurrents() {
-  if (CU.path !== S.path) { Object.assign(CU, { path: S.path, tab: "parts", net: null, kind: "dc", mode: "pads", layer: null, state: null, T: null }); CU.pics.clear(); cuFetch(); }
+  if (CU.path !== S.path) { Object.assign(CU, { path: S.path, tab: "parts", net: null, kind: "dc", mode: "pads", layer: null, state: null, T: null }); CU.pics.clear(); CU.labelPositions.clear(); cuFetch(); }
   cuRender();
 }
 function cuRender() {
@@ -222,6 +222,7 @@ async function cuBoard() {
   g += pads.map(([ref, p]) => `<polygon class="cupad${p.net === net ? " on" : ""}" data-ref="${esc(ref)}" data-net="${esc(p.net)}" points="${polyPts(p.pts)}"><title>${esc(ref)}.${esc(p.num)} · ${esc(p.net)}</title></polygon>`).join("");
   g += cuChips(net, layer, el._home);
   svg.insertAdjacentHTML("beforeend", g);
+  $$(".cuchip-grip", svg).forEach((grip) => cuDragLabel(svg, grip));
   svg.addEventListener("click", (ev) => {
     const t = ev.target.closest(".cupad");
     if (el._dragged || !t) return;
@@ -241,7 +242,32 @@ async function cuBoard() {
   }
   $("#cuHint").textContent = pic ? `Seen from above. ${mode === "V" ? `Voltage of ${vnet}; open another net to see its own. ` : ""}Pale: no current set.`
     : (net ? `Click a pad of ${net} to add or remove it, or a pad of another net to open that one.` : "Click a pad to give its net a current.") + " Inner and bottom layers are seen from above.";
+  if ($(".cuchip-grip", svg)) $("#cuHint").append(" Drag a label by its left grip.");
 }
+
+function cuDragLabel(svg, grip) {
+  const label = grip.parentElement, key = label.dataset.label;
+  let drag = null;
+  const point = (ev) => new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  grip.addEventListener("pointerdown", (ev) => {
+    ev.stopPropagation();
+    if (ev.button !== 0 || drag) return;
+    const { e: x, f: y } = label.transform.baseVal.getItem(0).matrix;
+    drag = { id: ev.pointerId, start: point(ev), position: [x, y] };
+    grip.setPointerCapture(ev.pointerId);
+  });
+  grip.addEventListener("pointermove", (ev) => {
+    if (ev.pointerId !== drag?.id) return;
+    ev.stopPropagation();
+    const p = point(ev), r = svg.getBoundingClientRect();
+    if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return;
+    const [x, y] = drag.position, position = [x + p.x - drag.start.x, y + p.y - drag.start.y];
+    CU.labelPositions.set(key, position);
+    label.setAttribute("transform", `translate(${position.join(" ")})`);
+  });
+  grip.addEventListener("lostpointercapture", () => { drag = null; });
+}
+
 // the amps at the pads of the open net, beside each pad and clear of the others
 function cuChips(net, layer, home) {
   const at = new Map();
@@ -257,14 +283,20 @@ function cuChips(net, layer, home) {
     const main = v.dc !== undefined ? v.dc : v.ripple, col = !main ? "#6b7280" : main > 0 ? CU_IN : CU_OUT;
     const amt = (a) => (a === null ? "?A" : `${sig(Math.abs(a), 4)}A`), dir = (a) => (!a ? "" : a > 0 ? " in" : " out");
     const text = `${name} · ` + [v.dc !== undefined ? amt(v.dc) + dir(v.dc) : null, v.ripple !== undefined ? `${amt(v.ripple)} ripple${v.dc === undefined ? dir(v.ripple) : ""}` : null].filter(Boolean).join(", ");
-    const w = text.length * fs * 0.56 + fs, h = fs * 1.5, cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2, d = fs * 0.3;
+    const grip = fs * 1.35, w = text.length * fs * 0.56 + fs + grip, h = fs * 1.5;
+    const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2, d = fs * 0.3;
     const spots = [[cx - w / 2, box[3] + d], [cx - w / 2, box[1] - d - h], [box[2] + d, cy - h / 2], [box[0] - d - w, cy - h / 2], [cx - w / 2, box[3] + 2 * d + h]]
       .map(([x, y]) => [Math.min(Math.max(x, home[0]), home[0] + home[2] - w), y]);
-    const [x, y] = spots.find(([x, y]) => !boxes.some((q) => hit([x, y, x + w, y + h], q))) || spots[0];
+    const key = JSON.stringify([net, layer, name]);
+    const [x, y] = CU.labelPositions.get(key) || spots.find(([x, y]) => !boxes.some((q) => hit([x, y, x + w, y + h], q))) || spots[0];
     boxes.push([x, y, x + w, y + h]);
     const here = pads.filter((p) => p.layers.includes(layer));
     return `<g class="cuchip" opacity="${here.length ? 1 : 0.55}">` + pads.map((p) => `<polygon points="${polyPts(p.pts)}" fill="${col}" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`).join("") +
-      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${fs * 0.35}" fill="${col}"/><text x="${x + w / 2}" y="${y + h * 0.7}" font-size="${fs}">${esc(text)}</text></g>`;
+      `<g data-label="${esc(key)}" transform="translate(${x} ${y})">` +
+      `<rect class="cuchip-bg" width="${w}" height="${h}" rx="${fs * 0.35}" fill="${col}"/>` +
+      `<text x="${(w + grip) / 2}" y="${h * 0.7}" font-size="${fs}">${esc(text)}</text>` +
+      `<text x="${grip / 2}" y="${h * 0.7}" font-size="${fs}" aria-hidden="true">⋮⋮</text>` +
+      `<rect class="cuchip-grip" width="${grip}" height="${h}"><title>Drag to move ${esc(name)}'s current label</title></rect></g></g>`;
   }).join("");
 }
 
