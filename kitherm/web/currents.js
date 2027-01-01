@@ -20,7 +20,12 @@ const siNum = (v, u) => { const a = Math.abs(v), [f, p] = a >= 1 || a === 0 ? [1
 
 // ------------------------------------------------------------------ the project's currents
 const cuAll = () => (S.proj.currents = S.proj.currents || []);
-const cuEntry = (net, kind) => cuAll().find((e) => e.net === net && (e.kind || "dc") === kind);
+const cuKind = (e) => e.kind || "dc";
+const cuSets = (net) => cuAll().filter((e) => e.net === net);
+const cuEntry = (net, kind) => cuSets(net).find((e) => cuKind(e) === kind);
+const cuFirst = (net) => cuEntry(net, "dc") ? "dc" : cuKind(cuSets(net)[0] || {});
+const cuState = (kind) => /^state:[0-9]+$/.test(kind);
+const cuKindLabel = (kind) => cuState(kind) ? `State ${kind.slice(6)}` : kind === "ripple" ? "Ripple" : "DC";
 const cuNets = () => [...new Set(cuAll().map((e) => e.net))];
 const cuOn = (net) => cuAll().some((e) => e.net === net && e.enabled !== false);
 const cuNum = (p) => (p.A === null || p.A === undefined || p.A === "" || isNaN(+p.A) ? null : +p.A);
@@ -38,13 +43,13 @@ function cuPads(net, name) {
 const cuRef = (name) => (fpByRef(name) ? name : name.slice(0, name.lastIndexOf(".")));
 const cuNums = (net, ref) => [...new Set((fpByRef(ref) || { pads: [] }).pads.filter((p) => p.net === net).map((p) => p.num))];
 function cuAddPad(net, ref) {
-  const kind = cuEntry(net, CU.kind) ? CU.kind : cuEntry(net, "dc") ? "dc" : CU.kind;
+  const kind = cuEntry(net, CU.kind) ? CU.kind : cuFirst(net);
   let e = cuEntry(net, kind);
   if (!e) { e = { net, kind, pads: [] }; cuAll().push(e); }
   const on = e.pads.findIndex((p) => cuRef(p.pad) === ref);
   if (on >= 0) {
     e.pads.splice(on, 1);
-    if (!e.pads.length) cuAll().splice(cuAll().indexOf(e), 1);       // the click that began this net, undone
+    if (!e.pads.length && !cuState(kind)) cuAll().splice(cuAll().indexOf(e), 1);
   }
   else {
     const nums = cuNums(net, ref);
@@ -72,7 +77,7 @@ function cuTotal() {
 }
 // Heat sources, after renderStep2 has drawn the parts
 function renderCurrents() {
-  if (CU.path !== S.path) { Object.assign(CU, { path: S.path, tab: "parts", net: null, kind: "dc", mode: "pads", layer: null, state: null, T: null }); CU.pics.clear(); CU.labelPositions.clear(); cuFetch(); }
+  if (CU.path !== S.path) { Object.assign(CU, { path: S.path, tab: "parts", net: null, checkNet: null, kind: "dc", mode: "pads", layer: null, state: null, T: null }); CU.pics.clear(); CU.labelPositions.clear(); cuFetch(); }
   cuRender();
 }
 function cuRender() {
@@ -87,8 +92,8 @@ function cuRender() {
 }
 const cuSetTab = (t) => { CU.tab = t; renderStep2(); if (t === "cu") cuFetch(); };
 
-function cuSet(e, unit) {
-  const amps = cuAmps(e);
+function cuSet(e, unit, result) {
+  const amps = cuAmps(e), kind = cuKind(e), label = cuKindLabel(kind), state = cuState(kind);
   const rows = e.pads.map((p, i) => {
     const a = amps[i], out = a === null || a === 0 ? CU.dir.get(p) === "out" : a < 0, ref = cuRef(p.pad), nums = cuNums(e.net, ref);
     const who = nums.length > 1 ? `<select data-pad="${i}" title="all of ${esc(ref)}'s pads on ${esc(e.net)}, or one of them"><option value="${esc(ref)}">${esc(ref)} (all ${nums.length})</option>` +
@@ -101,21 +106,28 @@ function cuSet(e, unit) {
         <option value="rest" ${rest ? "selected" : ""}>${rest && a !== null ? `the rest: ${a < 0 ? "out" : "in"}` : "takes the rest"}</option></select>
       <button class="x" data-rm="${i}" title="Remove this pad">×</button></div>`;
   }).join("") || `<p class="hint">Click a pad of ${esc(e.net)} on the board.</p>`;
-  return `<div class="cuset${CU.kind === e.kind && cuEntry(e.net, e.kind === "dc" ? "ripple" : "dc") ? " act" : ""}" data-kind="${e.kind}"><div class="row tight"><div class="vcap grow">${e.kind === "ripple" ? "Ripple (A RMS)" : "DC"}</div>` +
-    `${cuAll().filter((q) => q.net === e.net).length > 1 ? `<button class="linkbtn" data-rmset="${e.kind}">Remove</button>` : ""}</div>${rows}</div>`;
+  const multiple = cuSets(e.net).length > 1;
+  return `<div class="cuset${CU.kind === kind && multiple ? " act" : ""}" data-kind="${esc(kind)}"><div class="row tight">
+    <div class="grow">${multiple ? `<button class="linkbtn" data-select aria-pressed="${CU.kind === kind}" title="Select for board pad editing">${label}</button>` : `<span class="vcap">${label}</span>`}${kind === "ripple" ? " (A RMS)" : ""}</div>
+    ${state ? `<label class="row tight">Time share <input class="cu-duty" data-duty type="number" min="0" max="100" step="any" value="${esc(e.duty_percent ?? "")}" aria-label="${label} time share in percent">%</label>` : ""}
+    ${state || multiple ? `<button class="linkbtn" data-rmset aria-label="Remove ${label}">Remove</button>` : ""}</div>${rows}
+    ${state && result ? `<p class="hint">${siNum(result.drop_V, "V")} resistive drop while active &middot; ${siNum(result.loss_W, "W")} cycle-average loss</p>` : ""}</div>`;
 }
+
 function cuCards() {
   const nets = cuNets(), st = CU.state || {}, chk = st.check, list = $("#cuList");
   if (CU.net && !nets.includes(CU.net)) CU.net = null;
   const left = [...(st.problems || [])], old = chk && !chk.fresh;
   const say = (p, both) => {                    // "Current in GND (DC): needs at least ..." -> "Needs at least ..."
-    const [, kind, what] = p.match(/\((DC|ripple)\): ([\s\S]*)/) || [null, "", p], t = what.replace(' or "rest"', "").replace('"rest"', "rest");
-    return both ? `${kind === "DC" ? kind : "Ripple"}: ${t}` : t[0].toUpperCase() + t.slice(1);
+    const [, kind, what] = p.match(/\((DC|ripple|State \d+|switching states)\): ([\s\S]*)/) || [null, "", p], t = what.replace(' or "rest"', "").replace('"rest"', "rest");
+    return both && kind ? `${kind === "ripple" ? "Ripple" : kind}: ${t}` : t[0].toUpperCase() + t.slice(1);
   };
   list.innerHTML = nets.map((net) => {
-    const open = CU.net === net, es = ["dc", "ripple"].map((k) => cuEntry(net, k)).filter(Boolean), on = cuOn(net), c = chk && chk.nets[net];
+    const open = CU.net === net, es = cuSets(net), states = es.filter((e) => cuState(cuKind(e))), on = cuOn(net), c = chk && chk.nets[net];
+    if (open && !cuEntry(net, CU.kind)) CU.kind = cuFirst(net);
     const through = (e) => cuAmps(e).reduce((a, v) => a + Math.max(0, v || 0), 0);
-    const what = es.map((e) => `${through(e) ? sig(through(e)) + "A" : ""}${e.kind === "ripple" ? " ripple" : ""}${through(e) ? "" : " (no amps yet)"}`).join(" + ");
+    const what = states.length ? `${states.length} switching state${states.length === 1 ? "" : "s"}` :
+      es.map((e) => `${through(e) ? sig(through(e)) + "A" : ""}${e.kind === "ripple" ? " ripple" : ""}${through(e) ? "" : " (no amps yet)"}`).join(" + ");
     const drop = c && Math.max(...Object.values(c.sets).map((s) => s.drop_V));
     const probs = left.filter((p) => p.startsWith(`Current in ${net} (`));
     probs.forEach((p) => left.splice(left.indexOf(p), 1));
@@ -123,7 +135,10 @@ function cuCards() {
       <span class="val">${what}${c && on ? ` · <span class="${old ? "old" : ""}">drop ${siNum(drop, "V")}</span>` : ""}</span>
       ${c && on ? `<b class="loss${old ? " old" : ""}"${old ? ' title="before the last change"' : ""}>${siNum(c.loss_W, "W")}</b>` : ""}
       <input type="checkbox" data-on ${on ? "checked" : ""} title="Use this current" aria-label="use the current in ${esc(net)}"><button class="x" data-del title="Remove">×</button></div>
-      ${open ? es.map((e) => cuSet(e, "A")).join("") + `<div class="row tight" style="margin-top:.5rem">${es.length < 2 ? `<button data-add="${es[0].kind === "ripple" ? "dc" : "ripple"}">+ Add ${es[0].kind === "ripple" ? "DC" : "ripple"}</button>` : ""}<span class="hint" style="margin:0">Click ${/^[aeiou]/i.test(net) ? "an" : "a"} ${esc(net)} pad on the board to add ${es.length > 1 ? `it to the ${CU.kind === "ripple" ? "ripple" : "DC"} (the framed list)` : "or remove it"}.</span></div>` : ""}
+      ${open ? es.map((e) => cuSet(e, "A", on && !old && c?.sets[cuKind(e)])).join("") + `<div class="row tight" style="margin-top:.5rem">
+        ${!states.length && es.length < 2 ? `<button data-add="${cuFirst(net) === "ripple" ? "dc" : "ripple"}">+ Add ${cuFirst(net) === "ripple" ? "DC" : "ripple"}</button>` : ""}
+        <button data-add-state>+ Add switching state</button></div>
+      ${states.length ? `<p class="hint">Unassigned time is idle.</p>` : ""}` : ""}
       ${probs.map((p) => `<p class="warn">${esc(say(p, es.length > 1))}</p>`).join("")}</div>`;
   }).join("") || `<p class="hint">No currents yet. Click a pad on the board, or add a net: amps go into its copper at one pad and out at another.</p>`;
   const has = {};
@@ -144,17 +159,40 @@ function cuCards() {
   $$(".src", list).forEach((card) => cuWire(card, card.dataset.net));
 }
 function cuWire(card, net) {
-  const pick = () => { CU.net = CU.net === net ? null : net; CU.kind = cuEntry(net, "dc") ? "dc" : "ripple"; cuRender(); };
+  const pick = () => { CU.net = CU.net === net ? null : net; CU.kind = cuFirst(net); cuRender(); };
   $(".tog", card).onclick = $(".name", card).onclick = $(".val", card).onclick = pick;
   $("[data-on]", card).onchange = (ev) => { for (const e of cuAll()) if (e.net === net) { if (ev.target.checked) delete e.enabled; else e.enabled = false; } cuChanged(); };
   $("[data-del]", card).onclick = () => { S.proj.currents = cuAll().filter((e) => e.net !== net); cuChanged(); };
   const add = $("[data-add]", card);
   if (add) add.onclick = () => { CU.kind = add.dataset.add; cuAll().push({ net, kind: CU.kind, pads: [], ...(cuOn(net) ? {} : { enabled: false }) }); cuChanged(); };
-  $$(".cuset", card).forEach((box) => {
+  const addState = $("[data-add-state]", card);
+  if (addState) addState.onclick = () => {
+    const on = cuOn(net), states = cuSets(net).filter((e) => cuState(cuKind(e)));
+    const next = 1 + Math.max(0, ...states.map((e) => +e.kind.slice(6)));
+    const remaining = 100 - states.reduce((sum, e) => sum + (+e.duty_percent || 0), 0);
+    S.proj.currents = cuAll().filter((e) => e.net !== net || cuState(cuKind(e)) || e.pads.length);
+    CU.kind = `state:${next}`;
+    cuAll().push({ net, kind: CU.kind, pads: [], duty_percent: !states.length ? 50 : remaining > 1e-10 ? +remaining.toFixed(10) : null,
+      ...(on ? {} : { enabled: false }) });
+    cuChanged();
+  };
+  $$(".cuset[data-kind]", card).forEach((box) => {
     const e = cuEntry(net, box.dataset.kind);
-    box.addEventListener("pointerdown", () => { if (CU.kind !== e.kind) { CU.kind = e.kind; setTimeout(cuRender, 250); } });
+    const select = () => {
+      if (CU.kind === cuKind(e)) return;
+      CU.kind = cuKind(e);
+      $$(".cuset", card).forEach((item) => {
+        item.classList.toggle("act", item === box);
+        $("[data-select]", item)?.setAttribute("aria-pressed", item === box);
+      });
+      cuBoard();
+    };
+    box.addEventListener("pointerdown", select);
+    box.addEventListener("focusin", select);
     const rs = $("[data-rmset]", box);
-    if (rs) rs.onclick = () => { cuAll().splice(cuAll().indexOf(e), 1); CU.kind = e.kind === "dc" ? "ripple" : "dc"; cuChanged(); };
+    if (rs) rs.onclick = () => { cuAll().splice(cuAll().indexOf(e), 1); CU.kind = cuFirst(net); cuChanged(); };
+    const duty = $("[data-duty]", box);
+    if (duty) duty.onchange = () => { e.duty_percent = Number.isFinite(duty.valueAsNumber) ? duty.valueAsNumber : null; cuChanged(); };
     $$("[data-rm]", box).forEach((b) => (b.onclick = () => { e.pads.splice(+b.dataset.rm, 1); cuChanged(); }));
     $$("[data-pad]", box).forEach((s) => (s.onchange = () => { e.pads[+s.dataset.pad].pad = s.value; cuChanged(); }));
     $$("[data-a]", box).forEach((inp) => (inp.onchange = () => {
@@ -194,20 +232,44 @@ function cuLayerSeg(el, layer, pick) {
     $$("button", el).forEach((b, i) => (b.onclick = () => pick(ls[i])));
   }
 }
+function cuNetOptions(select, nets, ...preferred) {
+  const names = nets.map((n) => n.name);
+  const net = preferred.find((name) => names.includes(name)) ?? names[0];
+  if (select.options.length !== names.length || names.some((name, i) => select.options[i].value !== name)) {
+    select.innerHTML = names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+  }
+  select.value = net ?? "";
+  return net;
+}
+function cuMarkers() {
+  $("#bv2").classList.toggle("cu-hide-markers", !$("#cuMarkers").checked);
+}
 const cuBox = (pads) => { const xs = [], ys = []; for (const p of pads) for (let i = 0; i < p.pts.length; i += 2) { xs.push(p.pts[i]); ys.push(p.pts[i + 1]); } return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; };
 async function cuBoard() {
   CU.layer = CU.layer || S.data.board.copper_layers[0];
   cuSegs();
   const el = $("#bv2"), mode = CU.mode, run = (CU.run = (CU.run || 0) + 1);
+  $("#cuCheckNetL").classList.toggle("hidden", mode !== "V");
+  const current = () => run === CU.run && CU.tab === "cu" && S.step === 2;
   let pic = null;
   if (mode !== "pads") {
-    try { pic = await cuPic({ project: S.path }, "check" + (CU.state.check.key + CU.state.check.T_C), CU.layer); } catch (e) { CU.mode = "pads"; return cuBoard(); }
-    if (run !== CU.run || CU.tab !== "cu" || S.step !== 2) return;
+    try {
+      pic = await cuPic({ project: S.path }, "check" + (CU.state.check.key + CU.state.check.T_C), CU.layer);
+    } catch (e) {
+      if (current()) { CU.mode = "pads"; cuBoard(); }
+      return;
+    }
+    if (!current()) return;
+    if (mode === "V" && !pic.nets.length) { CU.mode = "J"; return cuBoard(); }
   }
+  $("#cuLegend").classList.toggle("hidden", !pic);
   boardView(el, { mode: "cu", layer: CU.layer });
   el.classList.add("cu");
+  cuMarkers();
   const svg = $("svg", el), b = S.data.board, layer = CU.layer, net = CU.net;
-  const vnet = net && pic && pic.nets.some((n) => n.name === net) ? net : pic && pic.nets[0].name;
+  const vnet = mode === "V" ? (CU.checkNet = cuNetOptions($("#cuCheckNet"), pic.nets, CU.checkNet, net)) : null;
+  const markerNet = mode === "V" ? vnet : net;
+  const markerKind = mode === "V" ? pic.nets.find((n) => n.name === vnet).kind : CU.kind;
   [...svg.children].forEach((c) => { if (c.tagName === "g") c.setAttribute("opacity", pic ? 0.1 : 0.4); });
   let g = "";
   if (pic) {
@@ -219,15 +281,15 @@ async function cuBoard() {
       (b.tracks[layer] || []).filter((t) => t[5] === net).map((t) => `<line x1="${t[0]}" y1="${t[1]}" x2="${t[2]}" y2="${t[3]}" stroke-width="${t[4]}"/>`).join("") + "</g>";
   }
   const pads = b.footprints.flatMap((f) => (f.ref ? f.pads.filter((p) => p.net && p.layers.includes(layer)).map((p) => [f.ref, p]) : []));
-  g += pads.map(([ref, p]) => `<polygon class="cupad${p.net === net ? " on" : ""}" data-ref="${esc(ref)}" data-net="${esc(p.net)}" points="${polyPts(p.pts)}"><title>${esc(ref)}.${esc(p.num)} · ${esc(p.net)}</title></polygon>`).join("");
-  g += cuChips(net, layer, el._home);
+  g += pads.map(([ref, p]) => `<polygon class="cupad${p.net === markerNet ? " on" : ""}" data-ref="${esc(ref)}" data-net="${esc(p.net)}" points="${polyPts(p.pts)}"><title>${esc(ref)}.${esc(p.num)} · ${esc(p.net)}</title></polygon>`).join("");
+  g += cuChips(markerNet, layer, el._home, markerKind);
   svg.insertAdjacentHTML("beforeend", g);
   $$(".cuchip-grip", svg).forEach((grip) => cuDragLabel(svg, grip));
   svg.addEventListener("click", (ev) => {
     const t = ev.target.closest(".cupad");
     if (el._dragged || !t) return;
     const n = t.dataset.net;
-    if (n !== CU.net) CU.kind = "dc";
+    if (n !== CU.net) CU.kind = cuFirst(n);
     if (n === CU.net || !cuNets().includes(n)) cuAddPad(n, t.dataset.ref);     // the open net, or a new one: this pad too
     CU.net = n; cuChanged();
   });
@@ -240,8 +302,8 @@ async function cuBoard() {
     });
     svg.addEventListener("pointerleave", () => tip.classList.add("hidden"));
   }
-  $("#cuHint").textContent = pic ? `Seen from above. ${mode === "V" ? `Voltage of ${vnet}; open another net to see its own. ` : ""}Pale: no current set.`
-    : (net ? `Click a pad of ${net} to add or remove it, or a pad of another net to open that one.` : "Click a pad to give its net a current.") + " Inner and bottom layers are seen from above.";
+  $("#cuHint").textContent = pic ? `Seen from above. ${mode === "V" ? `Voltage of ${vnet}. ` : ""}Pale: no current set.`
+    : (net ? `Click a pad of ${net} to add or remove it${cuSets(net).length > 1 ? ` from ${cuKindLabel(CU.kind)}` : ""}, or a pad of another net to open that one.` : "Click a pad to give its net a current.") + " Inner and bottom layers are seen from above.";
   if ($(".cuchip-grip", svg)) $("#cuHint").append(" Drag a label by its left grip.");
 }
 
@@ -269,12 +331,13 @@ function cuDragLabel(svg, grip) {
 }
 
 // the amps at the pads of the open net, beside each pad and clear of the others
-function cuChips(net, layer, home) {
+function cuChips(net, layer, home, activeKind) {
   const at = new Map();
-  for (const kind of ["dc", "ripple"]) {
+  const state = cuState(activeKind);
+  for (const kind of state ? [activeKind] : ["dc", "ripple"]) {
     const e = net && cuEntry(net, kind); if (!e) continue;
     const amps = cuAmps(e);
-    e.pads.forEach((p, i) => { const v = at.get(p.pad) || {}; v[kind] = amps[i]; at.set(p.pad, v); });
+    e.pads.forEach((p, i) => { const v = at.get(p.pad) || {}; v[state ? "dc" : kind] = amps[i]; at.set(p.pad, v); });
   }
   const fs = home[2] * 0.021, boxes = [], hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
   const items = [...at].map(([name, v]) => ({ name, v, pads: cuPads(net, name) })).filter((q) => q.pads.length);
@@ -325,19 +388,23 @@ function cuImage(p, mode, net, max) {
     px[o] = CU_LUT[3 * c]; px[o + 1] = CU_LUT[3 * c + 1]; px[o + 2] = CU_LUT[3 * c + 2]; px[o + 3] = 255;
   }
   ctx.putImageData(im, 0, 0);
-  return { canvas: cv, hi, over: mode === "J" && Math.max(...p.peak) > hi };
+  return { canvas: cv, hi, kind: only ? p.nets[only - 1].kind : null, weighted: p.nets.some((n) => cuState(n.kind)),
+    over: mode === "J" && Math.max(...p.peak) > hi };
 }
 function cuLegend(sel, im, mode, net) {
   const [lo, bar, hi, unit] = $(sel).children, c = mode === "V" ? [...VIRIDIS].reverse() : VIRIDIS;
   lo.textContent = "0"; bar.style.background = `linear-gradient(90deg, ${c.join(",")})`;
-  hi.textContent = sig(im.hi) + (im.over ? "+" : ""); unit.textContent = mode === "V" ? `mV below the highest pad of ${net}` : "A/mm²";
+  hi.textContent = sig(im.hi) + (im.over ? "+" : "");
+  unit.textContent = mode === "V" ? `mV below the highest pad of ${net}${cuState(im.kind) ? ` · ${cuKindLabel(im.kind)}` : ""}` :
+    im.weighted ? "A/mm² RMS" : "A/mm²";
 }
 function cuTip(tip, p, x, y, left, top, width) {
   const i = Math.floor((x - p.x0) / p.px), j = Math.floor((y - p.y0) / p.px), k = j * p.w + i, n = i >= 0 && j >= 0 && i < p.w && j < p.h ? p.net[k] : 0;
   tip.classList.toggle("hidden", !n);
   if (!n) return;
   const J = p.J[k] * p.J_step;
-  tip.textContent = `${p.nets[n - 1].name} · ${J < 10 ? fmt(J, 1) : fmt(J, 0)}A/mm² · ${sig(p.V[k] * p.V_step[n])}mV below its highest pad`;
+  const { name, kind } = p.nets[n - 1], state = cuState(kind);
+  tip.textContent = `${name} · ${J < 10 ? fmt(J, 1) : fmt(J, 0)}A/mm²${state ? " RMS" : ""} · ${sig(p.V[k] * p.V_step[n])}mV below its highest pad${state ? ` · ${cuKindLabel(kind)}` : ""}`;
   tip.style.left = Math.min(left + 12, width - tip.offsetWidth - 4) + "px"; tip.style.top = top + 12 + "px";
 }
 
@@ -375,8 +442,10 @@ function cuJob(r) {
 const cuView = () => (S.qty === "J" || S.qty === "V") && !!(S.result && S.result.copper_view);
 function cuResult(r, name) {
   const c = r.copper, box = $("#cuRes");
-  S.cuCase = name + "|" + (r.stamp || "");
-  if (S.cuCase !== CU.resCase) { CU.resCase = S.cuCase; CU.resLayer = null; CU.via = null; CU.allVias = false; }
+  S.cuCase = JSON.stringify([S.path, name, r.stamp]);
+  if (S.cuCase !== CU.resCase) {
+    Object.assign(CU, { resCase: S.cuCase, resLayer: null, resViewport: null, resImage: null, shown: null, via: null, allVias: false });
+  }
   if (!r.copper_view) S.qty = "T";
   $("#qtySeg").classList.toggle("hidden", !r.copper_view); $("#tempHead").classList.toggle("hidden", !!r.copper_view);
   box.classList.toggle("hidden", !c);
@@ -384,8 +453,8 @@ function cuResult(r, name) {
   $("#srcTable").insertAdjacentHTML("beforeend", `<tr><td>Copper (current)</td><td>${fmt(c.loss_W, 3)}</td><td>${fmt(c.T_max_C, 2)}</td><td>${fmt(c.T_max_C - r.T_ref_C, 2)}</td><td>–</td></tr>`);
   const nets = Object.entries(c.nets).sort((a, b) => b[1].loss_W - a[1].loss_W);
   $("#cuNets").innerHTML = `<tr><th>Net</th><th>Loss mW</th><th>Drop mV</th><th>R µΩ</th><th title="0.1 % of the net's copper is above this">Density A/mm²</th><th>T max °C</th></tr>` + nets.map(([n, t]) => {
-    const s = t.sets.dc || t.sets.ripple;
-    return `<tr class="pick" data-net="${esc(n)}" title="show its voltage"><td>${esc(n)}</td><td>${sig(t.loss_W * 1e3)}</td><td>${sig(s.drop_V * 1e3)}</td><td>${sig(s.resistance_ohm * 1e6)}</td><td>${sig(t.J_A_per_mm2)}</td><td>${fmt(t.T_max_C, 1)}</td></tr>`;
+    const [kind, s] = t.sets.dc ? ["dc", t.sets.dc] : Object.entries(t.sets).reduce((a, b) => b[1].drop_V > a[1].drop_V ? b : a);
+    return `<tr class="pick" data-net="${esc(n)}" title="${cuState(kind) ? `Show voltage for ${cuKindLabel(kind)}, the state with greatest drop` : "Show its voltage"}"><td>${esc(n)}</td><td>${sig(t.loss_W * 1e3)}</td><td>${sig(s.drop_V * 1e3)}</td><td>${sig(s.resistance_ohm * 1e6)}</td><td>${sig(t.J_A_per_mm2)}</td><td>${fmt(t.T_max_C, 1)}</td></tr>`;
   }).join("");
   const vias = nets.flatMap(([n, t]) => t.vias.map((v) => ({ n, ...v }))).filter((v) => v.I_A > 0).sort((a, b) => b.I_A - a.I_A);
   const show = CU.allVias ? vias : vias.slice(0, 5);
@@ -402,12 +471,19 @@ function cuResult(r, name) {
 function setQty(q) { S.qty = q; loadView(); }
 // app.js loadView: true when this view is ours
 function cuLoadView() {
-  const on = cuView();
+  const on = cuView(), wrap = $("#mapWrap");
   $$("#qtySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === (on ? S.qty : "T")));
   $("#viewSeg").classList.toggle("hidden", on);
   $("#cuCtl").classList.toggle("hidden", !on); $("#cuRange").classList.toggle("hidden", !on);
-  if (!on) return false;
-  ["#sliceCtl", "#r3dCtl", "#r3dWrap"].forEach((s) => $(s).classList.add("hidden")); $("#mapWrap").classList.remove("hidden");
+  wrap.classList.toggle("cu-map", on);
+  if (!on) {
+    wrap.classList.remove("cu-zoomed", "cu-panning");
+    return false;
+  }
+  window.KT_ZOOM.decorate(wrap);
+  $("#cuNetL").classList.toggle("hidden", S.qty !== "V");
+  cuResZoomControls();
+  ["#sliceCtl", "#r3dCtl", "#r3dWrap"].forEach((s) => $(s).classList.add("hidden")); wrap.classList.remove("hidden");
   $("#r3dPaletteControl").classList.add("hidden");
   $("#mapLegend").classList.remove("hidden");
   $$(".rangectl").forEach((e) => { if (e.id !== "cuRange") e.classList.add("hidden"); });
@@ -415,9 +491,7 @@ function cuLoadView() {
   cuPic({ project: S.path, case: $("#caseSel").value }, "case" + key, layer).then((p) => {
     if (key !== S.cuCase || layer !== CU.resLayer || !cuView()) return;
     CU.resLayer = p.layer; CU.pics.set(`case${key}|${p.layer}`, p); CU.shown = p;
-    if (!p.nets.some((n) => n.name === CU.resNet)) CU.resNet = p.nets[0].name;
-    $("#cuNetL").classList.toggle("hidden", S.qty !== "V");
-    $("#cuNet").innerHTML = p.nets.map((n) => `<option ${n.name === CU.resNet ? "selected" : ""}>${esc(n.name)}</option>`).join("");
+    CU.resNet = cuNetOptions($("#cuNet"), p.nets, CU.resNet);
     cuLayerSeg($("#cuResLayers"), CU.resLayer, (l) => { CU.resLayer = l; loadView(); });
     drawMap();
   }).catch((e) => { $("#cuMaxInfo").textContent = e.message; });
@@ -429,12 +503,19 @@ function cuDrawMap() {
   const cv = $("#map"), wrap = cv.parentElement, dpr = window.devicePixelRatio || 1, b = S.data.board, bb = b.bbox, css = getComputedStyle(document.documentElement);
   cv.width = wrap.clientWidth * dpr; cv.height = wrap.clientHeight * dpr;
   const ctx = cv.getContext("2d"), pad = 20 * dpr;
-  const s = Math.min((cv.width - 2 * pad) / (bb[2] - bb[0]), (cv.height - 2 * pad) / (bb[3] - bb[1]));
-  const ox = (cv.width - (bb[2] - bb[0]) * s) / 2 - bb[0] * s, oy = (cv.height - (bb[3] - bb[1]) * s) / 2 - bb[1] * s;
+  const fit = Math.min((cv.width - 2 * pad) / (bb[2] - bb[0]), (cv.height - 2 * pad) / (bb[3] - bb[1]));
+  if (!(fit > 0)) return;
+  const { zoom, x, y } = CU.resViewport || { zoom: 1, x: (bb[0] + bb[2]) / 2, y: (bb[1] + bb[3]) / 2 };
+  const s = fit * zoom, ox = cv.width / 2 - x * s, oy = cv.height / 2 - y * s;
+  cuResZoomControls();
   S.mapXf = { s, ox, oy, dpr, zs: 1, polys: [] };
   const ring = (l) => { ctx.beginPath(); for (let i = 0; i < l.length; i += 2) ctx[i ? "lineTo" : "moveTo"](ox + l[i] * s, oy + l[i + 1] * s); ctx.closePath(); };
   if (b.outline[0]) { ring(b.outline[0]); ctx.fillStyle = css.getPropertyValue("--board"); ctx.fill(); }
-  const max = (CU.max || {})[cuMaxKey()], im = cuImage(p, S.qty, CU.resNet, max);
+  const key = cuMaxKey(), max = CU.max?.[key], cached = CU.resImage;
+  if (cached?.p !== p || cached.key !== key || cached.max !== max) {
+    CU.resImage = { p, key, max, im: cuImage(p, S.qty, CU.resNet, max) };
+  }
+  const { im } = CU.resImage;
   ctx.imageSmoothingEnabled = s * p.px < 1.5;
   ctx.drawImage(im.canvas, ox + p.x0 * s, oy + p.y0 * s, p.w * p.px * s, p.h * p.px * s);
   ctx.lineWidth = dpr; ctx.strokeStyle = css.getPropertyValue("--edge");
@@ -443,26 +524,133 @@ function cuDrawMap() {
     const x = ox + CU.via.x * s, y = oy + CU.via.y * s, r = Math.max((CU.via.drill / 2) * s + 3 * dpr, 7 * dpr);
     for (const [c, w] of [["#fff", 5], ["#e11d48", 2.5]]) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.strokeStyle = c; ctx.lineWidth = w * dpr; ctx.stroke(); }
   }
-  ctx.fillStyle = css.getPropertyValue("--muted"); ctx.font = `${0.8 * remPx() * dpr}px system-ui`;
-  ctx.fillText(`${p.layer}, seen from above · ${S.qty === "V" ? "grey: other nets" : "plain: no current set"}`, pad, cv.height - 6 * dpr);
   cuLegend("#mapLegend", im, S.qty, CU.resNet);
   if (document.activeElement !== $("#cuMax")) $("#cuMax").value = sig(im.hi);
   $("#cuMaxU").textContent = S.qty === "V" ? "mV" : "A/mm²"; $("#cuAuto").checked = !max;
   $("#cuMaxInfo").textContent = im.over ? `up to ${sig(Math.max(...p.peak))}A/mm² at corners and pad edges` : "";
 }
+const CU_MAX_ZOOM = 32;
+function cuResZoomControls() {
+  const zoom = CU.resViewport?.zoom ?? 1;
+  $("#cuResFit").disabled = !CU.shown || zoom === 1;
+  $("#mapWrap").classList.toggle("cu-zoomed", zoom > 1);
+}
+function cuResZoom(factor, ev) {
+  const xf = S.mapXf, cv = $("#map");
+  if (!cuView() || !CU.shown || !xf) return;
+  const old = CU.resViewport?.zoom ?? 1;
+  const zoom = Math.max(1, Math.min(CU_MAX_ZOOM, old * factor));
+  if (zoom === old) return;
+  if (zoom === 1) {
+    CU.resViewport = null;
+  } else {
+    const rect = cv.getBoundingClientRect(), { s, dpr, ox, oy } = xf;
+    const ax = ev ? (ev.clientX - rect.left) * dpr : cv.width / 2;
+    const ay = ev ? (ev.clientY - rect.top) * dpr : cv.height / 2;
+    // Keep the board point under the cursor fixed as the scale changes.
+    CU.resViewport = {
+      zoom,
+      x: (ax - ox + (cv.width / 2 - ax) * old / zoom) / s,
+      y: (ay - oy + (cv.height / 2 - ay) * old / zoom) / s,
+    };
+  }
+  $("#mapTip").classList.add("hidden");
+  drawMap();
+}
 function cuHover(ev) {
+  if ($("#mapWrap").classList.contains("cu-panning")) return;
   const r = $("#map").getBoundingClientRect(), X = S.mapXf;
   if (CU.shown && X) cuTip($("#mapTip"), CU.shown, ((ev.clientX - r.left) * X.dpr - X.ox) / X.s, ((ev.clientY - r.top) * X.dpr - X.oy) / X.s, ev.clientX - r.left, ev.clientY - r.top, r.width);
 }
 
+// Ideal CCM buck with triangular inductor current and a steady load.
+function cuBuckValues(vin, duty, load, frequency, inductance, capacitance) {
+  const ripplePP = vin * duty * (1 - duty) / (inductance * frequency);
+  const rippleRMS = ripplePP / Math.sqrt(12);
+  return {
+    ripplePP, rippleRMS, minCurrent: load - ripplePP / 2, stateRMS: Math.hypot(load, rippleRMS),
+    voltagePP: capacitance ? ripplePP / (8 * frequency * capacitance) : null,
+  };
+}
+function cuBuckRender() {
+  const box = $("#cuBuck"), out = $("#cuBuckResult"), field = (name) => $(`[name="${name}"]`, box);
+  const byDuty = field("mode").value === "duty";
+  field("vout").hidden = byDuty;
+  field("duty").hidden = !byDuty;
+  const inputs = ["vin", byDuty ? "duty" : "vout", "load", "frequency", "inductance"].map(field);
+  const [vin, output, load, frequency, inductance] = inputs.map((el) => el.valueAsNumber);
+  const cap = field("capacitance"), duty = byDuty ? output / 100 : output / vin;
+  if (inputs.some((el) => !el.value && !el.validity.badInput)) { out.innerHTML = ""; return; }
+  if (!inputs.every((el) => Number.isFinite(el.valueAsNumber) && el.validity.valid) ||
+      !(vin > 0 && duty > 0 && duty < 1 && load > 0 && frequency > 0 && inductance > 0) ||
+      !cap.validity.valid || (cap.value && !(cap.valueAsNumber > 0))) {
+    out.innerHTML = `<p class="warn">${byDuty ? "Enter a duty cycle between 0% and 100% (exclusive)." :
+      "Output voltage must be above 0 V and below input voltage."} Use positive values for the input voltage, load, frequency, inductance and any capacitance.</p>`;
+    return;
+  }
+  const values = cuBuckValues(vin, duty, load, frequency * 1e3, inductance * 1e-6, cap.valueAsNumber * 1e-6);
+  if (!Object.values(values).every((v) => v === null || Number.isFinite(v))) {
+    out.innerHTML = '<p class="warn">These values are outside the calculator’s numerical range.</p>';
+    return;
+  }
+  if (values.minCurrent <= 0) {
+    out.innerHTML = `<p class="warn">Inductor current reaches zero or reverses with these inputs. Use measured or simulated currents if the converter enters discontinuous conduction or skips pulses.</p>`;
+    return;
+  }
+  const rows = [
+    ["Inductor ripple, peak to peak", `${sig(values.ripplePP, 4)} A`],
+    ["Ripple entry on the output capacitor path", `${sig(values.rippleRMS, 4)} A RMS`],
+    ["DC entry on the load path", `${sig(load, 4)} A`],
+    ["Switch node, high-side state", `${sig(duty * 100, 5)}% at ${sig(values.stateRMS, 4)} A`],
+    ["Switch node, low-side state", `${sig((1 - duty) * 100, 5)}% at ${sig(values.stateRMS, 4)} A`],
+  ];
+  if (values.voltagePP !== null) rows.push(["Output voltage ripple from capacitance", `${siNum(values.voltagePP, "V")} peak to peak`]);
+  out.innerHTML = `<table class="data"><tbody>${rows.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")}</tbody></table>
+    <p class="hint">Use the state values for heating on the switch node. For each state, current enters from the conducting switch and leaves at the inductor. The voltage map uses the heating-equivalent current for that state.</p>`;
+}
+
 // ------------------------------------------------------------------ buttons
+$("#cuBuck").addEventListener("input", cuBuckRender);
 $$("#srcSeg button").forEach((b) => (b.onclick = () => cuSetTab(b.dataset.tab)));
 $$("#cuMode button").forEach((b) => (b.onclick = () => { CU.mode = b.dataset.m; cuRender(); }));
+$("#cuCheckNet").onchange = (e) => { CU.checkNet = e.target.value; cuBoard(); };
+$("#cuMarkers").onchange = cuMarkers;
 $("#cuFit").onclick = () => { $("#bv2")._vb = $("#bv2")._home.slice(); cuBoard(); };
 $("#cuAdd").onchange = (e) => { const n = e.target.value; if (!n) return; CU.net = n; CU.kind = "dc"; cuAll().push({ net: n, kind: "dc", pads: [] }); cuChanged(); };
 $("#cuT").onchange = (e) => { const v = parseFloat(e.target.value); if (isFinite(v)) CU.T = v; };
 $("#cuCheck").onclick = cuCheck;
 $$("#qtySeg button").forEach((b) => (b.onclick = () => setQty(b.dataset.q)));
 $("#cuNet").onchange = (e) => { CU.resNet = e.target.value; drawMap(); };
+$("#cuResFit").onclick = () => cuResZoom(0);
+{
+  const cv = $("#map"), wrap = $("#mapWrap");
+  cv.addEventListener("wheel", (ev) => {
+    if (!cuView() || !CU.shown || !ev.deltaY) return;
+    if (!window.KT_ZOOM.allowed(ev)) { window.KT_ZOOM.nudge(wrap); return; }
+    ev.preventDefault();
+    cuResZoom(ev.deltaY < 0 ? 1.15 : 1 / 1.15, ev);
+  }, { passive: false });
+  let drag = null;
+  cv.addEventListener("pointerdown", (ev) => {
+    if (!cuView() || !CU.resViewport || ev.button !== 0 || drag) return;
+    cv.setPointerCapture(ev.pointerId);
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+    wrap.classList.add("cu-panning");
+    $("#mapTip").classList.add("hidden");
+  });
+  cv.addEventListener("pointermove", (ev) => {
+    if (ev.pointerId !== drag?.id || !cuView() || !CU.resViewport) return;
+    const { dpr, s } = S.mapXf;
+    CU.resViewport.x -= (ev.clientX - drag.x) * dpr / s;
+    CU.resViewport.y -= (ev.clientY - drag.y) * dpr / s;
+    drag.x = ev.clientX;
+    drag.y = ev.clientY;
+    drawMap();
+  });
+  cv.addEventListener("lostpointercapture", () => {
+    drag = null;
+    wrap.classList.remove("cu-panning");
+  });
+}
 $("#cuMax").onchange = (e) => { const v = parseFloat(e.target.value); CU.max = { ...CU.max, [cuMaxKey()]: v > 0 ? v : null }; drawMap(); };
 $("#cuAuto").onchange = (e) => { CU.max = { ...CU.max, [cuMaxKey()]: e.target.checked ? null : parseFloat($("#cuMax").value) || null }; drawMap(); };

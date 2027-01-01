@@ -292,12 +292,32 @@ for the whole app, not one board:
      net…*. Type the amps going *into the copper* at one pad; the last pad
      *takes the rest*. Pads on other layers show after picking the layer.
    - **Ripple:** *+ Add ripple* gives the net a second list, in amps RMS.
+   - **Switching states:** Use *+ Add switching state* for a net with different
+     current paths during the cycle. Select each state, click its pads on
+     the board, and enter its share of the cycle and the amps while it is
+     active. For example, on a buck converter's switch node at 25% duty and
+     5 A in continuous conduction, enter 5 A into the copper from the
+     high-side switch for 25% and from the low-side switch for 75%. In both
+     states the inductor pad takes the rest. This example approximates the
+     inductor current as constant over the cycle. Remove any existing DC or
+     ripple entries on that net when using states. Unassigned time is idle.
+     KiTherm weights each state's copper loss by its time share. Current
+     density is shown in RMS and the voltage map shows the state with the
+     largest pad-to-pad drop.
+   - **Buck ripple calculator:** Enter input voltage, output voltage or
+     duty cycle, load, switching frequency, and inductance. Use its ripple
+     RMS for the output capacitor's current path, and its two time shares
+     and heating-equivalent amps for the switch node. Optional effective
+     output capacitance gives a capacitor-only estimate of the
+     peak-to-peak output voltage ripple. The calculator assumes an ideal
+     buck, steady load, and continuous conduction.
    - **Each net's card** shows its voltage drop and loss; untick it to leave
      that current out.
    - **Check copper** works out the drop, current density and loss of every
      net without a thermal run, with all copper at the temperature you type
      (40 seconds for the four nets here). *Current density* and *Voltage* above the board then show each
-     layer.
+     layer. In *Voltage*, use the *Net* menu to choose a checked net. Clear
+     *Show markers* to hide pad highlights and current labels.
    - **The thermal run** adds these losses as heat, at the copper's own
      temperature. It needs the SPARTA solver.
 
@@ -1222,6 +1242,8 @@ for the whole app, not one board:
    - **The scale stops** below the highest values, which sit at sharp corners
      and pad edges; the line under it gives the real maximum.
    - **Voltage** is for one net, as millivolts below its highest pad.
+   - Use Ctrl/⌘ + scroll to zoom around the pointer, drag to pan, and use
+     **Fit board** to reset the view.
 
    ![The tables of a case with currents: loss, voltage drop, resistance, density and temperature of each net, and the busiest vias](../docs/images/ui/results_copper.png)
 

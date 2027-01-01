@@ -6,9 +6,9 @@ A picture file (npz) holds, per copper layer (top first) and pixel row (y down,
 as KiCad draws the board):
 
     net   0: no copper with a current; else 1 + the net's index in nets
-    J     A/mm2, DC and ripple together (RMS), in steps of J_step
+    J     A/mm2, RMS across the current patterns, in steps of J_step
     V     mV below the net's highest pad, in steps of V_step[net] (the net's
-          DC; its ripple when it has no DC)
+          DC, ripple when it has no DC, or the state with greatest pad drop)
 """
 from __future__ import annotations
 
@@ -73,9 +73,12 @@ def fields(board: kicad.Board, nets: list) -> dict:
     J, V = np.zeros(net_at.shape, np.float32), np.zeros(net_at.shape, np.float32)
     peak, info, tops = np.zeros(len(layers)), [], []
     for i, (name, net, sets, sols) in enumerate(nets[:255]):
-        j = np.sqrt(sum(s["J"] ** 2 for s in sols))
-        kind = "dc" if "dc" in sets else next(iter(sets))
-        k = list(sets).index(kind)
+        j = np.sqrt(run.total(sols, "J", square=True))
+        kinds = list(sets)
+        def pad_drop(k):
+            return np.ptp([sols[k]["V"][q] for q, a in enumerate(sets[kinds[k]]) if a])
+        k = kinds.index("dc") if "dc" in sets else max(range(len(sols)), key=pad_drop)
+        kind = kinds[k]
         v = np.nan_to_num(sols[k]["V_node"], nan=0.0)
         high = max(sols[k]["V"][q] for q, a in enumerate(sets[kind]) if a)
         drop = np.clip(high - v, 0, None) * 1e3
@@ -143,7 +146,13 @@ def check_files(proj: dict) -> tuple[Path, Path]:
 def key(proj: dict) -> str:
     """Changes with everything the check depends on, but its temperature."""
     geo, mat = proj.get("geometry") or {}, proj.get("materials") or {}
-    cur = [[e["net"], e.get("kind", "dc"), [[p["pad"], a] for p, a in zip(e["pads"], spec.amps(e))]] for e in spec.enabled(proj)]
+    cur = []
+    for e in spec.enabled(proj):
+        kind = e.get("kind", "dc")
+        entry = [e["net"], kind, [[p["pad"], a] for p, a in zip(e["pads"], spec.amps(e))]]
+        if spec.is_state(kind):
+            entry.append(spec.duty(e))
+        cur.append(entry)
     return hashlib.sha256(json.dumps(
         [cur, P.board_path(proj).stat().st_mtime_ns, geo.get("copper_source", "kicad"), geo.get("custom_pads", True),
          geo.get("layer_thickness") or {}, float(mat.get("via_plating", 0.025))], sort_keys=True).encode()).hexdigest()[:16]

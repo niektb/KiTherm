@@ -23,8 +23,8 @@ def find_model(board: kicad.Board, board_dir: Path, fp: kicad.Footprint, overrid
                vars_: dict | None = None):
     """-> dict(file=Path|None, key, path (as written), model (transform), note).
 
-    Order: a STEP file the user picked (override), the footprint's model path,
-    its .step sibling when the footprint points at a .wrl, an embedded model.
+    A user override takes priority. Each footprint model entry can point to
+    a STEP file, a WRL with a same-named STEP sibling, or an embedded STEP.
     """
     vars_ = vars_ if vars_ is not None else models3d.path_vars(board_dir)
     ident = dict(offset=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0), rotate=(0.0, 0.0, 0.0))
@@ -63,7 +63,7 @@ def find_model(board: kicad.Board, board_dir: Path, fp: kicad.Footprint, overrid
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_bytes(raw)
             return dict(file=f, key=f"embed:{name}:{digest}", path=path, model=m, note="")
-        f, why = models3d.resolve(path, board_dir, vars_)
+        f, why = models3d.resolve(path, board_dir, vars_, prefer_step=True)
         if f is None:
             notes.append(why)
             continue

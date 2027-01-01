@@ -78,7 +78,8 @@ class CopperHeat:
         self.nets = _nets(proj, self.board, log)
         self.at: list = []
         self.load = self.data = None
-        self.sols: list = []                    # the last electrical solutions, per net (sheet.Net.solve)
+        self.sols: list = []                    # the last electrical solutions, per net (run.solve)
+        self.duties = spec.duties(proj)
         self.passes, self.cold = 0, 0.0         # thermal solves so far; W with the copper at ambient
         self.gains: list = []                   # (W put into the model, W the copper then loses), nothing else changing
 
@@ -133,11 +134,11 @@ class CopperHeat:
                 Te = A @ T
                 Te[~inside] = Te[inside].mean()
             try:
-                sols = net.solve(list(sets.values()), Te[:nt], Te[nt:])
+                sols = run.solve(net, sets, self.duties.get(name, {}), Te[:nt], Te[nt:])
             except sheet.NotConnected as e:
                 raise ValueError(f"{name}: {e}") from None
             self.sols.append(sols)
-            w = np.concatenate([sum(s["w"] for s in sols), sum(s["barrel_W"] for s in sols)])
+            w = np.concatenate([run.total(sols, "w"), run.total(sols, "barrel_W")])
             load = load + A.T @ w
             out = float(w[~inside].sum())
             left += out
@@ -233,10 +234,10 @@ def copy(src: Path, dst: Path):
 def summary(data: dict) -> dict:
     """The tables in short: the nets, the largest loss first, and every via
     with a current, the busiest first (drop and resistance: of the DC, or of
-    the ripple of a net without DC)."""
+    the ripple of a net without DC, or the switching state with greatest drop)."""
     nets, vias = [], []
     for name, t in sorted(data["nets"].items(), key=lambda x: -x[1]["loss_W"]):
-        s = t["sets"].get("dc") or t["sets"]["ripple"]
+        s = t["sets"].get("dc") or max(t["sets"].values(), key=lambda s: s["drop_V"])
         nets.append(dict(net=name, loss_mW=1e3 * t["loss_W"], drop_mV=1e3 * s["drop_V"], R_uohm=1e6 * s["resistance_ohm"],
                          density_A_per_mm2=t["J_A_per_mm2"], T_max_C=t["T_max_C"]))
         vias += [dict(net=name, x_mm=v["x"], y_mm=v["y"], drill_mm=v["drill"], current_A=v["I_A"],
@@ -250,8 +251,9 @@ def note(data: dict) -> str:
     out = f"Current in copper adds {run._si(data['loss_W'], 'W')} ({nets}), at the copper's own temperature"
     if data["left_out_W"] > 1e-3 * data["loss_W"]:
         out += f"; {run._si(data['left_out_W'], 'W')} more lies outside the simulated region"
-    if any("ripple" in t["sets"] for t in data["nets"].values()):
-        out += "; ripple loss leaves out skin and proximity effects"
+    limitation = run.loss_limitation(data["nets"])
+    if limitation:
+        out += "; " + limitation
     return out + "."
 
 

@@ -13,7 +13,7 @@ pytest.importorskip("scipy")
 
 from _need import needs_gmsh  # noqa: E402
 from kitherm import project as P  # noqa: E402
-from kitherm.current import heat  # noqa: E402
+from kitherm.current import heat, sheet, spec, view  # noqa: E402
 from kt_project import make_project  # noqa: E402
 
 needs_cxx = pytest.mark.skipif(shutil.which("g++") is None, reason="needs a C++ compiler for the kernel shim")
@@ -117,6 +117,63 @@ def test_strip_against_the_exact_answer(tmp_path, method, amps):
     n = r["copper"]["nets"]["N"]
     assert n["loss_W"] == pytest.approx(W, rel=0.01) and n["T_max_C"] == pytest.approx(r["T_max_C"], abs=0.5)
     assert any("Current in copper adds" in x for x in r["notes"])
+
+
+@needs_gmsh
+def test_switching_states_weight_checks_and_use_distinct_paths(tmp_path):
+    p = strip(tmp_path, 20, vias=True)
+    board_path = P.board_path(p)
+    board_path.write_text(board_path.read_text()[:-2] + part("J3", 5.5) + ")\n")
+    first = p["currents"][0]
+    second = dict(net="N", kind="dc", pads=[dict(pad="J1.1", A="rest"), dict(pad="J3.1", A=10)])
+    # Keep the same electrical mesh and pad contacts in the standalone solutions.
+    p["currents"] = [dict(first, pads=first["pads"] + [dict(pad="J3.1", A=0)])]
+    a = view.check(p, log=quiet)["nets"]["N"]
+    steady_map = view.load(view.check_files(p)[1])
+    p["currents"] = [dict(second, pads=[second["pads"][0], dict(pad="J2.1", A=0), second["pads"][1]])]
+    b = view.check(p, log=quiet)["nets"]["N"]
+    p["currents"] = [dict(first, kind="state:1", duty_percent=25), dict(second, kind="state:2", duty_percent=50)]
+    n = view.check(p, log=quiet)["nets"]["N"]
+    assert n["loss_W"] == pytest.approx(0.25 * a["loss_W"] + 0.5 * b["loss_W"], rel=0.005)
+    assert n["via_loss_W"] == pytest.approx(0.25 * a["via_loss_W"] + 0.5 * b["via_loss_W"], rel=0.005)
+    assert n["vias"][0]["I_A"] == pytest.approx(0.5 * a["vias"][0]["I_A"], rel=0.005)
+    assert n["sets"]["state:1"]["drop_V"] == pytest.approx(a["sets"]["dc"]["drop_V"], rel=0.005)
+    switched_map = view.load(view.check_files(p)[1])
+    assert switched_map["head"]["nets"][0]["kind"] == "state:1"
+    h = steady_map["head"]
+    x = h["x0"] + (np.arange(h["w"]) + 0.5) * h["px"]
+    middle = (x > 18) & (x < 22)  # bottom copper between the two via banks
+    j_steady = steady_map["J"][1][:, middle].mean() * h["J_step"]
+    j_switched = switched_map["J"][1][:, middle].mean() * switched_map["head"]["J_step"]
+    assert j_switched == pytest.approx(0.5 * j_steady, rel=0.005)
+    assert n["sets"]["state:2"]["current_A"] == 10
+    assert {q["pad"] for q in n["sets"]["state:2"]["pads"]} == {"J1.1", "J3.1"}
+    assert n["sets"]["state:1"]["duty_percent"] == 25
+    assert view.last_check(p)["fresh"]
+    p["currents"][0]["duty_percent"] = 60
+    assert not view.last_check(p)["fresh"]
+    board = P.load_board(p)
+    assert any("exceed 100%" in e for e in spec.validate(p, board))
+    p["currents"][0]["duty_percent"] = None
+    assert any("time share must be" in e for e in spec.validate(p, board))
+    p["currents"][0] = first
+    assert any("either DC/ripple or switching states" in e for e in spec.validate(p, board))
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_switching_states_heat_like_equivalent_rms_on_the_same_path(tmp_path, method):
+    p = strip(tmp_path, 20)
+    current = p["currents"][0]
+    p["currents"] = [
+        dict(current, kind="state:1", duty_percent=25),
+        dict(current, kind="state:2", duty_percent=50, pads=[dict(pad="J1.1", A=-10), current["pads"][1]]),
+    ]
+    switched = solve(p, method, case="switched")
+    current["pads"][0]["A"] = np.sqrt(0.25 * 20**2 + 0.50 * 10**2)
+    p["currents"] = [current]
+    steady = solve(p, method, case="steady")
+    assert switched["copper"]["loss_W"] == pytest.approx(steady["copper"]["loss_W"], rel=0.005)
+    assert switched["T_max_C"] == pytest.approx(steady["T_max_C"], abs=0.05)
 
 
 @pytest.mark.parametrize("method", METHODS)

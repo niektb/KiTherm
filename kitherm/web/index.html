@@ -119,6 +119,26 @@
           <div id="cuBox" class="hidden" data-keep>
             <div id="cuList" class="srclist"></div>
             <div class="row tight" id="cuGo"><select id="cuAdd" aria-label="add a net"></select><label class="tight" title="Copper's resistance rises 0.39% per K. The thermal run uses the temperatures it solves instead of this one.">copper at <input type="number" id="cuT" step="5"> °C</label><button class="primary" id="cuCheck">Check copper</button></div>
+            <details id="cuBuck" class="cuset">
+              <summary>Buck ripple calculator</summary>
+              <p class="hint">Ideal buck in continuous conduction. Use effective inductance and capacitance at the operating point.</p>
+              <div class="cu-buck-fields">
+                <label>Input voltage (V)<input name="vin" type="number" min="0" step="any"></label>
+                <div>
+                  <select name="mode" aria-label="Specify output voltage or duty cycle">
+                    <option value="voltage">Output voltage (V)</option>
+                    <option value="duty">High-side duty (%)</option>
+                  </select>
+                  <input name="vout" type="number" min="0" step="any" aria-label="Output voltage (V)">
+                  <input name="duty" type="number" min="0" max="100" step="any" aria-label="High-side duty (%)" hidden>
+                </div>
+                <label>Load current (A)<input name="load" type="number" min="0" step="any"></label>
+                <label>Frequency (kHz)<input name="frequency" type="number" min="0" step="any"></label>
+                <label>Inductance (µH)<input name="inductance" type="number" min="0" step="any"></label>
+                <label>Output capacitance (µF)<input name="capacitance" type="number" min="0" step="any" placeholder="Optional"></label>
+              </div>
+              <div id="cuBuckResult" aria-live="polite"></div>
+            </details>
             <p class="hint" id="cuState"></p>
             <p class="warn hidden" id="cuElmer">⚠ The heat of currents works with the SPARTA solver only: choose it in the Solve step.</p>
           </div>
@@ -130,6 +150,8 @@
             <div class="row tight wrap hidden" id="cuBar">
               <div class="seg" id="cuMode"><button data-m="pads" class="on">Pads</button><button data-m="J">Current density</button><button data-m="V">Voltage</button></div>
               <div id="cuLayers"></div>
+              <label id="cuCheckNetL" class="hidden">Net <select id="cuCheckNet"></select></label>
+              <label class="nowrap"><input type="checkbox" id="cuMarkers" checked> Show markers</label>
               <button id="cuFit" title="Reset zoom">⤢</button>
             </div>
             <div class="row tight" id="v2pick">
@@ -536,10 +558,18 @@
             </div>
           </div>
           <div class="box viewbox">
-            <div class="row tight">
+            <div class="row tight wrap">
               <h3 id="tempHead">Temperature</h3>
               <div class="seg hidden" id="qtySeg"><button data-q="T" class="on">Temperature</button><button data-q="J">Current density</button><button data-q="V">Voltage</button></div>
-              <span id="cuCtl" class="hidden row tight"><span id="cuResLayers"></span><label id="cuNetL">net <select id="cuNet"></select></label></span>
+              <span id="cuCtl" class="hidden row tight wrap"><span id="cuResLayers"></span><label id="cuNetL">Net <select id="cuNet"></select></label>
+                <button id="cuResFit" title="Fit board" aria-label="Fit board" disabled>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="6" width="6" height="12" rx="1"/>
+                    <path d="M2 12h4m-2.5-2.5L6 12l-2.5 2.5M22 12h-4m2.5-2.5L18 12l2.5 2.5"/>
+                  </svg>
+                </button>
+              </span>
               <div class="seg" id="viewSeg"><button data-view="top">Top</button><button data-view="bottom">Bottom</button><button data-view="slice">Cross-section</button><button data-view="3d" class="on">3D</button><button data-view="h" id="viewH" title="the heat-transfer coefficient h each surface got (natural convection: from its own temperature)">h map</button></div>
               <span id="sliceCtl" class="hidden row tight">
                 <label>through <select id="sliceSrc"></select></label>

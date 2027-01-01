@@ -93,18 +93,21 @@ def path_vars(board_dir: Path) -> dict:
     return v
 
 
-def resolve(path: str, board_dir: Path, vars_: dict) -> tuple[Path | None, str]:
-    """(existing file or None, readable reason)."""
+def resolve(path: str, board_dir: Path, vars_: dict, *, prefer_step: bool = False) -> tuple[Path | None, str]:
+    """(existing file or None, readable reason). Prefer STEP for solid geometry."""
     missing = [m for m in _VAR.findall(path) if m not in vars_]
     expanded = _VAR.sub(lambda m: vars_.get(m.group(1), m.group(0)), path)
     p = Path(expanded).expanduser()
     if not p.is_absolute():
         p = board_dir / p
+    suffix = p.suffix.lower()
+    step = (".step", ".stp")
     cands = [p]
-    if p.suffix.lower() == ".wrl":
-        cands += [p.with_suffix(".step"), p.with_suffix(".stp")]
-    elif p.suffix.lower() in (".step", ".stp"):
-        cands += [p.with_suffix(".wrl")]
+    if suffix == ".wrl" or (prefer_step and suffix in step):
+        siblings = [p.with_suffix(ext) for ext in (*step, ".STEP", ".STP") if ext != p.suffix]
+        cands = siblings + cands if prefer_step and suffix == ".wrl" else cands + siblings
+    if suffix in step:
+        cands.append(p.with_suffix(".wrl"))
     for c in cands:
         if c.is_file():
             return c, ""

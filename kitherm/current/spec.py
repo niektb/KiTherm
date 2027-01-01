@@ -12,6 +12,10 @@ out of it), in amps; for ``"kind": "ripple"`` in amps RMS. At most one pad of
 an entry is ``"rest"``: it takes what the others leave, so the entry adds up
 to zero. ``pad`` is REFERENCE.NUMBER; pads that share a number are one
 terminal, and a bare REFERENCE is all of the part's pads on the net.
+
+A net may instead have switching states (``"kind": "state:1"``, ``"state:2"``,
+etc.). Each has a ``duty_percent`` and the actual amps while that state is
+active. Any fraction of the cycle left over is idle.
 """
 from __future__ import annotations
 
@@ -23,6 +27,35 @@ from .. import kicad
 KINDS = ("dc", "ripple")
 REST = "rest"
 SUM_TOL = 1e-6          # A, relative to the largest current: how close to zero an entry must add up
+
+
+def is_state(kind: str) -> bool:
+    return isinstance(kind, str) and kind.startswith("state:") and kind[6:].isascii() and kind[6:].isdecimal()
+
+
+def kind_label(kind: str) -> str:
+    return f"State {kind[6:]}" if is_state(kind) else "ripple" if kind == "ripple" else "DC"
+
+
+def duty(entry: dict) -> float:
+    """Fraction of the cycle used to average this state's losses."""
+    if not is_state(entry.get("kind")):
+        return 1.0
+    try:
+        percent = float(entry.get("duty_percent"))
+    except (TypeError, ValueError):
+        percent = math.nan
+    if not 0 < percent <= 100:
+        raise ValueError("the time share must be greater than 0% and at most 100%")
+    return percent / 100
+
+
+def duties(project: dict) -> dict:
+    out = {}
+    for e in enabled(project):
+        if is_state(e.get("kind")):
+            out.setdefault(e["net"], {})[e["kind"]] = duty(e)
+    return out
 
 
 @dataclass
@@ -78,7 +111,7 @@ def amps(entry: dict) -> list[float]:
 
 
 def label(entry: dict) -> str:
-    return f"{entry.get('net') or '?'} ({'ripple' if entry.get('kind') == 'ripple' else 'DC'})"
+    return f"{entry.get('net') or '?'} ({kind_label(entry.get('kind'))})"
 
 
 def enabled(project: dict) -> list[dict]:
@@ -93,19 +126,27 @@ def track_nets(project: dict, board: kicad.Board) -> set[str]:
 
 def validate(project: dict, board: kicad.Board) -> list[str]:
     """Problems in the project's currents, one line each (empty: none)."""
-    errs, seen = [], set()
+    errs, seen, by_mode, shares = [], set(), {}, {}
     nets = {p.net for f in board.footprints for p in f.pads if p.net}
     for e in enabled(project):
         who = f"Current in {label(e)}"
         kind = e.get("kind", "dc")
-        if kind not in KINDS:
-            errs.append(f"{who}: kind must be 'dc' or 'ripple'.")
+        state = is_state(kind)
+        if kind not in KINDS and not state:
+            errs.append(f"{who}: kind must be 'dc' or 'ripple', or a switching state such as 'state:1'.")
+            continue
         if e.get("net") not in nets:
             errs.append(f"{who}: no such net on the board.")
             continue
         if (e["net"], kind) in seen:
             errs.append(f"{who} is listed twice; put its pads in one entry.")
         seen.add((e["net"], kind))
+        by_mode.setdefault(e["net"], set()).add(state)
+        if state:
+            try:
+                shares.setdefault(e["net"], []).append(duty(e))
+            except ValueError as x:
+                errs.append(f"{who}: {x}.")
         used: dict = {}
         for p in e.get("pads") or []:
             try:
@@ -124,13 +165,18 @@ def validate(project: dict, board: kicad.Board) -> list[str]:
                 errs.append(f"{who}: every current is zero.")
         except ValueError as x:
             errs.append(f"{who}: {x}.")
+    for net, modes in by_mode.items():
+        if len(modes) > 1:
+            errs.append(f"Current in {net} (switching states): use either DC/ripple or switching states for this net.")
+    for net, fractions in shares.items():
+        if math.fsum(fractions) > 1 + 1e-12:
+            errs.append(f"Current in {net} (switching states): time shares exceed 100% of the cycle.")
     return errs
 
 
 def by_net(project: dict, board: kicad.Board) -> dict:
-    """{net: (terminals, {kind: [amps per terminal]})}. DC and ripple share
-    one list of terminals, so that one mesh serves both; a pad that only one
-    of them uses carries 0 A in the other."""
+    """{net: (terminals, {kind: [amps per terminal]})}. Every current pattern
+    shares one mesh. A pad missing from a pattern carries 0 A in it."""
     out: dict = {}
     for e in enabled(project):
         terms, sets = out.setdefault(e["net"], ([], {}))
@@ -141,8 +187,8 @@ def by_net(project: dict, board: kicad.Board) -> dict:
             i = next((k for k, t in enumerate(terms) if {id(q) for q in t.pads} == keys), None)
             if i is None:
                 if any(keys & {id(q) for q in t.pads} for t in terms):
-                    raise ValueError(f"{e['net']}: {p['pad']} is grouped differently in its DC and ripple currents; "
-                                     "name the same pads in both")
+                    raise ValueError(f"{e['net']}: {p['pad']} is grouped differently between current patterns; "
+                                     "group the same pads consistently")
                 terms.append(Terminal(p["pad"], pads))
                 i = len(terms) - 1
             cur[i] = a

@@ -68,25 +68,40 @@ def build(proj: dict, board: kicad.Board, net: str, terminals: list, size: float
             gmsh.option.setNumber("General.NumThreads", threads)
 
 
+def solve(net, sets, duty, T, T_barrel=None):
+    """Solve the current patterns and keep their time shares."""
+    sols = net.solve(list(sets.values()), T, T_barrel)
+    for kind, s in zip(sets, sols):
+        if kind in duty:
+            s["duty"] = duty[kind]
+    return sols
+
+
+def total(sols, key, *, square=False):
+    return sum(s.get("duty", 1.0) * (s[key] ** 2 if square else s[key]) for s in sols)
+
+
 def table(net: sheet.Net, sets: dict, sols: list) -> dict:
     """The net's table: each current set's voltages and loss, and the vias.
-    sets: {"dc" | "ripple": amps per terminal} (spec.by_net); sols: net.solve
+    sets: {kind: amps per terminal} (spec.by_net); sols: solve
     of each, in the same order."""
-    out = dict(sets={}, loss_W=sum(s["loss_W"] for s in sols), via_loss_W=sum(s["via_W"] for s in sols))
+    out = dict(sets={}, loss_W=total(sols, "loss_W"), via_loss_W=total(sols, "via_W"))
     for k, s in zip(sets, sols):
         used = [i for i, a in enumerate(sets[k]) if a]
         v = [s["V"][i] for i in used]
         drop, through = max(v) - min(v), sum(a for a in sets[k] if a > 0)
         out["sets"][k] = dict(
-            current_A=through, drop_V=drop, loss_W=s["loss_W"],
+            current_A=through, drop_V=drop, loss_W=s["loss_W"] * s.get("duty", 1.0),
             resistance_ohm=s["loss_W"] / through ** 2,
             pads=[dict(pad=net.terminals[i].name, A=sets[k][i], V=s["V"][i] - max(v)) for i in used])
-    # RMS over both sets: density per triangle, current per barrel (its busiest stretch)
-    J = np.sqrt(sum(s["J"] ** 2 for s in sols))
+        if "duty" in s:
+            out["sets"][k]["duty_percent"] = 100 * s["duty"]
+    # RMS density per triangle, and RMS current per barrel (its busiest stretch).
+    J = np.sqrt(total(sols, "J", square=True))
     order = np.argsort(J)
     vol = np.cumsum((net.area * net.thick)[order])
     out["J_A_per_mm2"] = float(J[order][min(np.searchsorted(vol, 0.999 * vol[-1]), len(J) - 1)])
-    I2, W = sum(s["link_I"] ** 2 for s in sols), sum(s["barrel_W"] for s in sols)
+    I2, W = total(sols, "link_I", square=True), total(sols, "barrel_W")
     vias = []
     for i in np.unique(net.link_barrel):
         m, b = net.link_barrel == i, net.barrels[i]
@@ -107,6 +122,7 @@ def run(proj: dict, T: float = 20.0, size: float = SIZE, only=None, log=print, s
     if errs:
         raise ValueError("problems with the project's currents:\n  " + "\n  ".join(errs))
     nets = spec.by_net(proj, board)
+    duties = spec.duties(proj)
     for n in only or []:
         if n not in nets:
             raise ValueError(f"no current is set on net {n} (there is on: {', '.join(nets)})")
@@ -116,7 +132,7 @@ def run(proj: dict, T: float = 20.0, size: float = SIZE, only=None, log=print, s
         terminals, sets = nets[name]
         try:
             net, source = build(proj, board, name, terminals, size, log)
-            sols = net.solve(list(sets.values()), T)
+            sols = solve(net, sets, duties.get(name, {}), T)
         except sheet.NotConnected as e:
             raise ValueError(f"{name}: {e}") from None
         if solved:
@@ -143,13 +159,23 @@ def text(r: dict, vias: int = 5) -> str:
                    f"0.1% of the copper is above {n['J_A_per_mm2']:.3g}A/mm2")
         for k, s in n["sets"].items():
             rms = " RMS" if k == "ripple" else ""
-            out.append(f"  {'ripple' if rms else 'DC':6s} {s['current_A']:g}A{rms}: drop {_si(s['drop_V'], 'V')}, "
+            label = spec.kind_label(k)
+            if "duty_percent" in s:
+                label += f" ({s['duty_percent']:g}% of cycle)"
+            out.append(f"  {label:6s} {s['current_A']:g}A{rms}: drop {_si(s['drop_V'], 'V')}, "
                        f"{_si(s['resistance_ohm'], 'ohm')}, {_si(s['loss_W'], 'W')}")
             for p in s["pads"]:
                 out.append(f"    {p['pad']:>8s} {p['A']:+.4g}A  {_si(p['V'], 'V')}")
         for v in n["vias"][:vias]:
             if v["I_A"] > 0:
                 out.append(f"  via at ({v['x']:g}, {v['y']:g})mm, {v['drill']:g}mm drill: {_si(v['I_A'], 'A')}, {_si(v['loss_W'], 'W')}")
-    if any("ripple" in n["sets"] for n in r["nets"].values()):
-        out.append("ripple loss leaves out skin and proximity effects, so it reads low at high frequency")
+    limitation = loss_limitation(r["nets"])
+    if limitation:
+        out.append(limitation)
     return "\n".join(out)
+
+
+def loss_limitation(nets: dict) -> str:
+    if any(k == "ripple" or spec.is_state(k) for n in nets.values() for k in n["sets"]):
+        return "Ripple and switching-state losses use DC resistance and omit skin and proximity effects."
+    return ""
