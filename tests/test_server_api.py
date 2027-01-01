@@ -281,10 +281,16 @@ def wait_for_job(app, seconds=120):
         time.sleep(0.2)
 
 
-def test_current_in_copper(app, tmp_path):
+def test_current_in_copper(app, tmp_path, monkeypatch):
     """Heat sources › Current in copper: problems while the currents are typed
     in, Check copper as a job, its pictures, and out of date after a change."""
     from test_copper_heat import strip
+    # The server may have been started from a different KiTherm checkout.
+    other_package = tmp_path / "kitherm"
+    other_package.mkdir()
+    (other_package / "__init__.py").touch()
+    (other_package / "__main__.py").write_text('raise SystemExit("wrong KiTherm checkout")\n')
+    monkeypatch.chdir(tmp_path)
     p = strip(tmp_path, 12)
     pp = p["_path"]
     P.save(p, pp)

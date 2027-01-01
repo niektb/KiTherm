@@ -56,6 +56,7 @@ class Job:
         self.lines.append(line)
 
     def _run(self, project_path, case, args):
+        project_path = os.path.abspath(project_path)
         env = dict(os.environ)
         env["PYTHONPATH"] = str(PKG_PARENT) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONUNBUFFERED"] = "1"
@@ -79,8 +80,9 @@ class Job:
             try:
                 grp = (dict(start_new_session=True) if os.name != "nt"
                        else dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP))
+                # Python -m searches its working directory before PYTHONPATH.
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                             text=True, env=env, bufsize=1, **grp)
+                                             text=True, cwd=PKG_PARENT, env=env, bufsize=1, **grp)
                 threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
                 for line in self.proc.stdout:
                     self._emit(line.rstrip())
